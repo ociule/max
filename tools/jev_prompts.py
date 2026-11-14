@@ -192,6 +192,8 @@ def render_move(o):
         text += f", nearest unexplored cell {o['nearest_unexplored']} cells away"
     if 'nearest_enemy' in o:
         text += f", nearest known enemy {o['nearest_enemy']} cells away"
+    if o.get('air_cover'):
+        text += ', under your air defense'
     if 'resources' in o:
         r = o['resources']
         if 'unsurveyed_cells' in o:
@@ -423,7 +425,9 @@ RENDERERS = {
     'go_refill': lambda o: f"go next to the {o['to_building']} at {cell(o['to'])}, {o['distance']} cells away, to "
                            f"take raw materials there; you carry {o['carried']} of {o['capacity']}, the base stores "
                            f"{o['base_raw']}",
-    'stay': lambda o: f"stay where it is for the rest of this turn, danger {o['danger']}",
+    'stay': lambda o: f"stay where it is for the rest of this turn, danger {o['danger']}" +
+    (', enemy aircraft hit your units near here on the last 2 turns and you cannot shoot at them'
+     if o.get('air_threat') else ''),
 }
 
 

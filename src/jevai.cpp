@@ -596,6 +596,12 @@ bool JevAi::HasOrBuilds(ResourceID unit_type) const {
         }
     }
 
+    // ordered this turn: a builder's order can take a moment to show (j13-bundle13 world 3: two Constructors were sent
+    // to build a Light Vehicle Plant on turn 46, and the team got two)
+    if (std::find(m_turn_ordered.begin(), m_turn_ordered.end(), unit_type) != m_turn_ordered.end()) {
+        return true;
+    }
+
     return std::any_of(m_sites.begin(), m_sites.end(),
                        [unit_type](const Site& site) { return site.unit_type == unit_type; });
 }
@@ -1018,6 +1024,9 @@ void JevAi::RememberEnemies() {
     m_attacks.erase(std::remove_if(m_attacks.begin(), m_attacks.end(),
                                    [turn](const Attack& item) { return turn - item.turn > 5; }),
                     m_attacks.end());
+    m_air_attacks.erase(std::remove_if(m_air_attacks.begin(), m_air_attacks.end(),
+                                       [turn](const AirAttack& item) { return turn - item.turn > 3; }),
+                        m_air_attacks.end());
 
     // enemy combat units in reach of the base this turn, and how many outrange a Tank
     Point center;
@@ -1174,7 +1183,9 @@ bool JevAi::FindConnectorPath(Point site, int32_t size, std::vector<Point>& path
             ++length;
         }
 
-        if (length >= maximum_length ||
+        // a cell a builder gave up is not tried again for a while (j12-bundle12: 22 connector sites given up in 8 games,
+        // the building waited for its link)
+        if (length >= maximum_length || IsGivenUpSite(cell) ||
             !Access_IsAccessible(CNCT_4W, m_team, cell.x, cell.y, AccessModifier_EnemySameClassBlocks)) {
             continue;
         }
@@ -1380,6 +1391,22 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
 
             if (!JevAi_IsInsideMap(site) || !JevAi_IsSiteFree(m_team, unit_type, site, builder) ||
                 !LeavesExits(unit_type, site)) {
+                continue;
+            }
+
+            // a defense next to a factory exit walls in the units it releases (j3-allup world 0); dropped here, before
+            // the best sites are picked (j12-bundle12 world 9: with 3 and 4 factories both best Anti Aircraft sites
+            // were next to an exit, AddBuildOptions dropped them and no Engineer was offered air defense against the
+            // Ground Attack Planes)
+            bool walls_exit = false;
+
+            for (int32_t dx = -1; dx <= 1 && !walls_exit; ++dx) {
+                for (int32_t dy = -1; dy <= 1 && !walls_exit; ++dy) {
+                    walls_exit = IsFactoryExit(Point(x + dx, y + dy));
+                }
+            }
+
+            if (walls_exit) {
                 continue;
             }
 
@@ -2030,6 +2057,20 @@ void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
         return;
     }
 
+    // what the free builders will take this turn for their dearest building comes first (j12-bundle12 world 9: a
+    // Constructor took 56 to 60 raw materials right after a factory switched to x2, which switched back the next turn)
+    int32_t builders_need = 0;
+
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+         it != it_end; ++it) {
+        if ((*it).team == m_team && (*it).hits > 0 && JevAi_IsBuilder((*it).GetUnitType()) &&
+            !((*it).GetOrder() == ORDER_BUILD && (*it).GetBuildList().GetCount() > 0)) {
+            builders_need += std::max(0, GetDearestBuildCost((*it).GetUnitType()) - (*it).storage);
+        }
+    }
+
+    const int32_t spare_stock = raw_stock - builders_need;
+
     // faster, one factory a turn: x2 while the stock pays the extra 9 a turn for 5 turns besides the reserve, x4 on a
     // big stockpile
     for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
@@ -2048,7 +2089,7 @@ void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
         const int32_t extra = Cargo_GetRawConsumptionRate(factory.GetUnitType(), rate) -
                               Cargo_GetRawConsumptionRate(factory.GetUnitType(), factory.GetBuildRate());
 
-        if (rate == 4 ? raw_stock < 200 + 36 * fast : raw_stock < reserve + 5 * extra + 12 * fast) {
+        if (rate == 4 ? spare_stock < 200 + 36 * fast : spare_stock < reserve + 5 * extra + 12 * fast) {
             continue;
         }
 
@@ -2175,6 +2216,7 @@ void JevAi::AddMoveOptions(UnitInfo* unit) {
     const bool is_builder = JevAi_IsBuilder(unit->GetUnitType());
     const bool is_military = !JevAi_IsConstructionUnit(unit->GetUnitType());
     const int32_t danger_here = GetDanger(unit, position, nullptr);
+    const bool air_threat_here = IsAirThreatened(unit, position);
     Point base;
     const bool has_base = GetBasePosition(base);
     int32_t nearest_enemy;
@@ -2257,6 +2299,11 @@ void JevAi::AddMoveOptions(UnitInfo* unit) {
             if (nearest_enemy >= 0) {
                 facts += ", nearest known enemy " + std::to_string(nearest_enemy) + " cells away";
                 data["nearest_enemy"] = nearest_enemy;
+            }
+
+            if (air_threat_here && IsUnderAirCover(destination)) {
+                facts += ", under your air defense";
+                data["air_cover"] = true;
             }
 
             if (unit->GetUnitType() == SURVEYOR) {
@@ -3307,7 +3354,8 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
     const int32_t front_open_commanded =
         (m_defend_size - (m_defend_size + 1) / 2) - (combat - long_range) - front_in_production;
     // one Mobile Anti Aircraft per Defend group of up to 7, two for a larger one
-    const int32_t anti_air_size = m_enemy_air_seen ? 1 + m_defend_size / 8 : 0;
+    // with the places the surplus adds (j12-bundle12 world 9: one Mobile Anti Aircraft for up to 10 units)
+    const int32_t anti_air_size = m_enemy_air_seen ? 1 + (m_defend_size + m_surplus_places) / 8 : 0;
     const int32_t anti_air_open = anti_air_size - anti_air - CountInProduction(false, true, false);
     // the Raid group fills after the Defend group: combat units beyond its size
     const int32_t raiders = static_cast<int32_t>(m_raiders.size());
@@ -4803,9 +4851,39 @@ void JevAi::UnitAttacked(UnitInfo* target, UnitInfo* attacker) {
     // does not see (j10-bundle10 world 9: a Missile Crawler 9 cells out destroyed a Tank, an Assault Gun and an
     // Eco-sphere unseen; enemy Scouts shot at Constructors and an Eco-sphere for 10 turns, nobody answered). Aircraft
     // are air defense's business: ground units do not chase them.
-    if (!target || !attacker || attacker->team == m_team || attacker->team == PLAYER_TEAM_ALIEN ||
-        (attacker->flags & MOBILE_AIR_UNIT)) {
+    if (!target || !attacker || attacker->team == m_team || attacker->team == PLAYER_TEAM_ALIEN) {
         return;
+    }
+
+    if (attacker->flags & MOBILE_AIR_UNIT) {
+        if (target->team == m_team) {
+            m_air_attacks.push_back(
+                {Point(target->grid_x, target->grid_y), GameManager_TurnCounter, attacker->GetUnitType()});
+
+            if (m_air_attacks.size() > 64) {
+                m_air_attacks.erase(m_air_attacks.begin());
+            }
+        }
+
+        return;
+    }
+
+    // an enemy building that fired is remembered for good, like one seen: raids and posts keep out of its reach
+    // (j12-bundle12 world 9: a Missile Launcher killed a Scout on turn 60 unseen; on turn 86 the Raid group set out for
+    // a target in its range and lost 3 of 4 Assault Guns)
+    if ((attacker->flags & STATIONARY) && Access_IsValidAttackTargetType(attacker->GetUnitType(), TANK)) {
+        const Point at(attacker->grid_x, attacker->grid_y);
+        const int32_t range = attacker->GetBaseValues()->GetAttribute(ATTRIB_RANGE);
+        auto known = std::find_if(m_sightings.begin(), m_sightings.end(),
+                                  [at](const Sighting& item) { return item.at == at; });
+
+        if (known != m_sightings.end()) {
+            known->building = true;
+            known->range = std::max(known->range, range);
+
+        } else {
+            m_sightings.push_back({at, GameManager_TurnCounter, true, range, attacker->GetUnitType()});
+        }
     }
 
     m_attacks.push_back({Point(attacker->grid_x, attacker->grid_y), Point(target->grid_x, target->grid_y),
@@ -4815,6 +4893,131 @@ void JevAi::UnitAttacked(UnitInfo* target, UnitInfo* attacker) {
     if (m_attacks.size() > 64) {
         m_attacks.erase(m_attacks.begin());
     }
+}
+
+bool JevAi::IsAirThreatened(UnitInfo* unit, Point cell) const {
+    constexpr int32_t strike_radius = 8;
+
+    for (const AirAttack& attack : m_air_attacks) {
+        if (GameManager_TurnCounter - attack.turn <= 2 && JevAi_GetDistance(attack.target, cell) <= strike_radius &&
+            Access_IsValidAttackTargetType(attack.unit_type, unit->GetUnitType()) &&
+            !Access_IsValidAttackTargetType(unit->GetUnitType(), attack.unit_type)) {
+            return true;
+        }
+    }
+
+    for (auto it = UnitsManager_MobileAirUnits.Begin(), it_end = UnitsManager_MobileAirUnits.End(); it != it_end; ++it) {
+        if ((*it).team != m_team && (*it).team != PLAYER_TEAM_ALIEN && (*it).hits > 0 &&
+            (*it).IsVisibleToTeam(m_team) && (*it).GetBaseValues()->GetAttribute(ATTRIB_ATTACK) > 0 &&
+            Access_IsValidAttackTargetType((*it).GetUnitType(), unit->GetUnitType()) &&
+            !Access_IsValidAttackTargetType(unit->GetUnitType(), (*it).GetUnitType()) &&
+            JevAi_GetDistance(Point((*it).grid_x, (*it).grid_y), cell) <=
+                (*it).GetBaseValues()->GetAttribute(ATTRIB_RANGE) + (*it).GetBaseValues()->GetAttribute(ATTRIB_SPEED)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool JevAi::IsUnderAirCover(Point cell) const {
+    // aircraft attack from up to their range: the air defense reaches them when the unit stands within its range less
+    // the aircraft's, at least 2 cells
+    constexpr int32_t aircraft_range = 4;
+
+    for (auto* list : {&UnitsManager_MobileLandSeaUnits, &UnitsManager_StationaryUnits}) {
+        for (auto it = list->Begin(), it_end = list->End(); it != it_end; ++it) {
+            if ((*it).team != m_team || (*it).hits == 0 ||
+                ((*it).GetUnitType() != SP_FLAK && (*it).GetUnitType() != ANTIAIR) || (*it).GetOrder() == ORDER_IDLE) {
+                continue;
+            }
+
+            const int32_t reach =
+                std::max(2, (*it).GetBaseValues()->GetAttribute(ATTRIB_RANGE) - aircraft_range);
+
+            if (JevAi_GetDistance(Point((*it).grid_x, (*it).grid_y), cell) <= reach) {
+                return true;
+            }
+
+            // a Mobile Anti Aircraft on its way covers its post as well, so that the cover does not move with it
+            // (mock m-b13b-w9: a Missile Crawler took cover on turn 97, the Mobile Anti Aircraft drove on to its post,
+            // the Crawler went back to its own and was killed there)
+            const uint32_t id = (*it).GetId();
+            const auto post = std::find_if(m_posts.begin(), m_posts.end(),
+                                           [id](const auto& item) { return item.first == id; });
+
+            if (post != m_posts.end() && JevAi_GetDistance(post->second, cell) <= reach) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+int32_t JevAi::TakeAirCover(UnitInfo* unit) {
+    // Assault Guns at their posts were killed one a turn by Ground Attack Planes they cannot shoot at (j12-bundle12
+    // world 9): a unit under air attack goes next to the team's air defense, which shoots the aircraft that come for
+    // it (the user, 2026-11-13: static air defense for the base, mobile for the task groups)
+    const Point position(unit->grid_x, unit->grid_y);
+
+    if (unit->speed == 0 || !IsAirThreatened(unit, position)) {
+        return -1;
+    }
+
+    if (IsUnderAirCover(position)) {
+        // an enemy on the ground is Jev's to answer
+        int32_t nearest_enemy = -1;
+
+        return GetDanger(unit, position, &nearest_enemy) > 0 ? -1 : 0;
+    }
+
+    ComputeReach(unit);
+
+    const int32_t radius = unit->speed;
+    int64_t best = INT64_MAX;
+    Point cover;
+
+    for (int32_t dx = -radius; dx <= radius; ++dx) {
+        for (int32_t dy = -radius; dy <= radius; ++dy) {
+            const Point cell(position.x + dx, position.y + dy);
+
+            if (!JevAi_IsInsideMap(cell) || GetReachCost(cell) < 0 || IsFactoryExit(cell) ||
+                !Access_IsAccessible(unit->GetUnitType(), m_team, cell.x, cell.y, AccessModifier_SameClassBlocks) ||
+                !IsUnderAirCover(cell) || InAttackerReach(unit, cell) || GetDanger(unit, cell, nullptr) > 0) {
+                continue;
+            }
+
+            const int64_t score = GetReachCost(cell);
+
+            if (score < best) {
+                best = score;
+                cover = cell;
+            }
+        }
+    }
+
+    if (best == INT64_MAX) {
+        return -1;
+    }
+
+    SDL_Log("Jev %s: %s takes cover from enemy aircraft under the air defense at %s.", GetTeamName(),
+            JevAi_GetUnitName(unit).c_str(), JevAi_FormatPoint(cover).c_str());
+
+    m_unit = unit;
+    m_scripted = true;
+    m_last_action = Action::MOVE;
+    m_move_start = position;
+    unit->move_to_grid_x = cover.x;
+    unit->move_to_grid_y = cover.y;
+
+    UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
+
+    ++m_turn_moves;
+    m_wait_start = SDL_GetTicks();
+    m_state = State::WAIT_FOR_UNIT;
+
+    return 1;
 }
 
 bool JevAi::InAttackerReach(UnitInfo* unit, Point cell) const {
@@ -5619,6 +5822,22 @@ void JevAi::AddSurveyOptions(UnitInfo* surveyor) {
                           {"mining_range", mining_range}}});
 }
 
+int32_t JevAi::GetDearestBuildCost(ResourceID builder_type) const {
+    // the raw materials of the dearest building this controller has the builder build, at normal speed
+    int32_t dearest = 0;
+
+    for (const ResourceID unit_type : Builder_GetBuildableUnits(m_team, builder_type)) {
+        if (unit_type == POWGEN || unit_type == POWERSTN || JevAi_IsFactory(unit_type) || unit_type == HABITAT ||
+            unit_type == GREENHSE || unit_type == COMMTWR || unit_type == RADAR || unit_type == ADUMP ||
+            unit_type == MININGST || JevAi_IsDefense(unit_type)) {
+            dearest = std::max(dearest, BuildMenu_GetTurnsToBuild(unit_type, m_team) *
+                                            Cargo_GetRawConsumptionRate(builder_type, 1));
+        }
+    }
+
+    return dearest;
+}
+
 void JevAi::AddRefillOptions(UnitInfo* builder) {
     const int32_t capacity = builder->GetBaseValues()->GetAttribute(ATTRIB_STORAGE);
 
@@ -5636,16 +5855,7 @@ void JevAi::AddRefillOptions(UnitInfo* builder) {
         base->GetCargoInfo(stock, stock_capacity);
 
         if (stock.raw < 20) {
-            int32_t dearest = 0;
-
-            for (const ResourceID unit_type : Builder_GetBuildableUnits(m_team, builder->GetUnitType())) {
-                if (unit_type == POWGEN || unit_type == POWERSTN || JevAi_IsFactory(unit_type) || unit_type == HABITAT ||
-                    unit_type == GREENHSE || unit_type == COMMTWR || unit_type == RADAR || unit_type == ADUMP ||
-                    unit_type == MININGST || JevAi_IsDefense(unit_type)) {
-                    dearest = std::max(dearest, BuildMenu_GetTurnsToBuild(unit_type, m_team) *
-                                                    Cargo_GetRawConsumptionRate(builder->GetUnitType(), 1));
-                }
-            }
+            const int32_t dearest = GetDearestBuildCost(builder->GetUnitType());
 
             if (dearest > 0 && builder->storage >= dearest) {
                 return;
@@ -6288,6 +6498,8 @@ void JevAi::Apply(const std::string& answer) {
         case Action::BUILD: {
             const int32_t size = JevAi_GetSize(option->unit_type);
 
+            m_turn_ordered.push_back(option->unit_type);
+
             // a mine away from the base, or a building across a lane: remember the connectors it needs
             if (option->unit_type == MININGST && !TouchesBase(MININGST, option->destination)) {
                 Link link{option->destination, {}, MININGST};
@@ -6445,6 +6657,7 @@ void JevAi::BeginTurn() {
         m_sites.clear();
         m_sightings.clear();
         m_attacks.clear();
+        m_air_attacks.clear();
         m_raw_history.clear();
         m_surplus_places = 0;
         m_raw_surplus = false;
@@ -6495,6 +6708,7 @@ void JevAi::BeginTurn() {
     m_turn_attacks = 0;
     m_turn_exit_clears = 0;
     m_turn_cleared_units.clear();
+    m_turn_ordered.clear();
     m_state = State::SELECT;
 
     for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
@@ -6635,12 +6849,18 @@ void JevAi::BeginTurn() {
                        }),
         m_pickets.end());
 
-    // a link is done when all its connectors stand
+    // a link is done when all its connectors stand; one with a connector cell a builder gave up is dropped, and found
+    // again around that cell while its building stands apart from the base
     m_links.erase(std::remove_if(m_links.begin(), m_links.end(),
                                  [this](const Link& link) {
                                      return std::none_of(
-                                         link.connectors.begin(), link.connectors.end(),
-                                         [this](Point cell) { return JevAi_IsSiteFree(m_team, CNCT_4W, cell); });
+                                                link.connectors.begin(), link.connectors.end(),
+                                                [this](Point cell) { return JevAi_IsSiteFree(m_team, CNCT_4W, cell); }) ||
+                                            std::any_of(link.connectors.begin(), link.connectors.end(),
+                                                        [this](Point cell) {
+                                                            return JevAi_IsSiteFree(m_team, CNCT_4W, cell) &&
+                                                                   IsGivenUpSite(cell);
+                                                        });
                                  }),
                   m_links.end());
 
@@ -6668,6 +6888,93 @@ void JevAi::BeginTurn() {
                         static_cast<int32_t>(link.connectors.size()));
 
                 m_links.push_back(link);
+            }
+        }
+
+        // a building joined to the base along one side only is cut off when that one link falls: a second connector,
+        // on a free cell that also touches another building of the base, one at a time (j12-bundle12 world 9: Ground
+        // Attack Planes destroyed four lane connectors on turns 89 to 97, a Heavy Vehicle Plant and three Eco-spheres
+        // lost their power)
+        const auto base_unit_at = [this, base](Point cell) -> UnitInfo* {
+            for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
+                 it != it_end; ++it) {
+                if ((*it).team != m_team || (*it).hits == 0 || (*it).GetComplex() != base) {
+                    continue;
+                }
+
+                Rect bounds;
+
+                (*it).GetBounds(&bounds);
+
+                if (cell.x >= bounds.ulx && cell.x < bounds.lrx && cell.y >= bounds.uly && cell.y < bounds.lry) {
+                    return it->Get();
+                }
+            }
+
+            return nullptr;
+        };
+        const auto edge_cells = [](Point corner, int32_t size) {
+            std::vector<Point> cells;
+
+            for (int32_t i = 0; i < size; ++i) {
+                cells.push_back(Point(corner.x + i, corner.y - 1));
+                cells.push_back(Point(corner.x + i, corner.y + size));
+                cells.push_back(Point(corner.x - 1, corner.y + i));
+                cells.push_back(Point(corner.x + size, corner.y + i));
+            }
+
+            return cells;
+        };
+
+        for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
+             it != it_end && m_links.empty() && CountOwnUnits(ENGINEER) > 0; ++it) {
+            const ResourceID type = (*it).GetUnitType();
+
+            if ((*it).team != m_team || (*it).hits == 0 || (*it).GetComplex() != base || !JevAi_IsNetworked(type) ||
+                type == MININGST) {
+                continue;
+            }
+
+            const Point corner((*it).grid_x, (*it).grid_y);
+            const int32_t size = JevAi_GetSize(type);
+            std::vector<UnitInfo*> neighbors;
+
+            for (const Point cell : edge_cells(corner, size)) {
+                UnitInfo* neighbor = JevAi_IsInsideMap(cell) ? base_unit_at(cell) : nullptr;
+
+                if (neighbor && std::find(neighbors.begin(), neighbors.end(), neighbor) == neighbors.end()) {
+                    neighbors.push_back(neighbor);
+                }
+            }
+
+            if (neighbors.size() != 1) {
+                continue;
+            }
+
+            for (const Point cell : edge_cells(corner, size)) {
+                if (!JevAi_IsInsideMap(cell) || !JevAi_IsSiteFree(m_team, CNCT_4W, cell) || IsGivenUpSite(cell) ||
+                    IsFactoryExit(cell)) {
+                    continue;
+                }
+
+                bool joins_other = false;
+
+                for (const Point next : edge_cells(cell, 1)) {
+                    UnitInfo* other = JevAi_IsInsideMap(next) ? base_unit_at(next) : nullptr;
+                    const bool in_building =
+                        next.x >= corner.x && next.x < corner.x + size && next.y >= corner.y && next.y < corner.y + size;
+
+                    joins_other = joins_other || (other && other != neighbors.front() && !in_building);
+                }
+
+                if (joins_other) {
+                    SDL_Log("Jev %s: the %s at %s is joined to the base on one side only, a second connector at %s.",
+                            GetTeamName(), JevAi_GetTypeName(type).c_str(), JevAi_FormatPoint(corner).c_str(),
+                            JevAi_FormatPoint(cell).c_str());
+
+                    m_links.push_back({corner, {cell}, type});
+                    break;
+                }
             }
         }
     }
@@ -7088,6 +7395,21 @@ bool JevAi::CheckEndTurn() {
                             continue;
                         }
 
+                        // air cover first, for units on sentry too: aircraft strike on the enemy's turn
+                        if (unit->hits > 0 && Task_IsReadyToTakeOrders(&*unit) &&
+                            (IsDefender(&*unit) || (IsRaider(&*unit) && !m_raid_launched))) {
+                            const int32_t covered = TakeAirCover(&*unit);
+
+                            if (covered > 0) {
+                                return true;
+                            }
+
+                            if (covered == 0) {
+                                m_units.erase(m_units.begin());
+                                continue;
+                            }
+                        }
+
                         if (unit->hits > 0 && Task_IsReadyToTakeOrders(&*unit) && !quiet_sentry &&
                             (IsDefender(&*unit) || IsRaider(&*unit))) {
                             const int32_t scripted = IsRaider(&*unit) ? ScriptRaider(&*unit) : ScriptDefender(&*unit);
@@ -7180,6 +7502,14 @@ bool JevAi::CheckEndTurn() {
                                  "stay where it is for the rest of this turn, danger " + std::to_string(danger_here),
                                  -danger_here * 10,
                                  {{"action", "stay"}, {"danger", danger_here}}});
+
+            // aircraft strike on the enemy's turn: the danger now does not show them (j12-bundle12 world 9: Assault
+            // Guns chose to stay at danger 18 and were killed by Ground Attack Planes)
+            if (!is_construction && IsAirThreatened(&*m_unit, Point(m_unit->grid_x, m_unit->grid_y))) {
+                m_options.back().facts +=
+                    ", enemy aircraft hit your units near here on the last 2 turns and you cannot shoot at them";
+                m_options.back().data["air_threat"] = true;
+            }
             m_question = is_construction ? "construction" : "military";
             ++m_unit_picks;
 
@@ -7243,6 +7573,21 @@ bool JevAi::CheckEndTurn() {
                 }
             }
 
+            // air defense before connectors: planes destroy what the connectors join (j12-bundle12 world 9: the only
+            // Engineer walked to a connector on turns 89 to 94 while Ground Attack Planes hit the base)
+            if (m_enemy_air_seen && JevAi_IsBuilder(m_unit->GetUnitType()) &&
+                CountAntiAirTurrets() < JevAi_AntiAirTurrets) {
+                auto turret = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
+                    return option.action == Action::BUILD && option.unit_type == ANTIAIR;
+                });
+
+                if (turret != m_options.end()) {
+                    ApplyScripted(*turret, "enemy aircraft were seen");
+
+                    return true;
+                }
+            }
+
             // the connectors a mine waits for, without a question: a mine without power mines nothing
             if (is_construction) {
                 auto connector = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
@@ -7253,19 +7598,6 @@ bool JevAi::CheckEndTurn() {
                     const Option chosen = *connector;
 
                     ApplyScripted(chosen, "a building waits for this connector");
-
-                    return true;
-                }
-            }
-
-            if (m_enemy_air_seen && JevAi_IsBuilder(m_unit->GetUnitType()) &&
-                CountAntiAirTurrets() < JevAi_AntiAirTurrets) {
-                auto turret = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
-                    return option.action == Action::BUILD && option.unit_type == ANTIAIR;
-                });
-
-                if (turret != m_options.end()) {
-                    ApplyScripted(*turret, "enemy aircraft were seen");
 
                     return true;
                 }

@@ -3,6 +3,47 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-14: bundle13 (air defense offered again, air cover, firing buildings remembered, second connectors)
+
+j13-bundle13 (exe bundle13): rank 1 in 8 of 8, points 1252 (j12: 1261), worth 6067 (j12: 5743), Jev lost 77 and
+destroyed 68 (j12: 110 and 63), $0.055 (j12: $0.075), 838 questions (j12: 1237). Per game: w0 171/170 (j12 169/120),
+w3 142/137 (157/159), w6 151/134 (171/170), w9 149/198 (153/162). World 9: first points on turn 44 (j12: 58);
+2 Anti Aircraft turrets a game (j12: none), one shot down a Ground Attack Plane; units took cover 13 and 5 times;
+Assault Guns lost 3 and 2 (j12: 7 and 5); planes killed 6 and 4 units and buildings; no raid into the Missile
+Launchers. Second connectors: 1 to 7 a game. Connector sites given up: 32 in 8 games, 14 of them in world 6 game 2.
+Worlds 3 and 6 scored less. On world 6 game 2 the first Eco-sphere came on turn 37 (j12: 31) and the Eco-spheres
+were off for 36 turns (j12: 13). On world 3 game 2 the second Eco-sphere came on turn 55 (j12: 39). There, two
+Constructors were each sent to build a Light Vehicle Plant on turn 46, and the team got two. Fixed after the batch (exe
+not batch tested): building types ordered this turn count as being built, so no second builder takes the same one.
+
+Why (j12-bundle12 world 9): Ground Attack Planes killed 8 Assault Guns at their posts. Asked, the guns chose to stay
+at danger 18 although moves at danger 0 were offered; nothing said the danger came from aircraft they cannot shoot
+at. No Engineer was offered an Anti Aircraft turret in either game. 4 more Assault Guns died in one turn on a raid
+toward a target in range of a Missile Launcher that had killed a Scout on turn 60 unseen; attacks were kept 5 turns
+only. The planes also destroyed four lane connectors and split the base.
+
+- Anti Aircraft turrets: `FindDefenseSites` picks its 2 best sites after dropping those next to a factory exit, not
+  before. With 3 and 4 factories both best sites had been next to an exit, and `AddBuildOptions` dropped them. The
+  air defense rule now comes before the connector rule for Engineers.
+- Air cover: a Defend group unit, or a Raid group unit before it sets out, that cannot shoot at the aircraft that hit
+  units within 8 cells on the last 2 turns (or a visible one that can reach it) moves next to a Mobile Anti Aircraft or
+  an Anti Aircraft turret, within its range less 4, and waits there. A Mobile Anti Aircraft on its way covers its post
+  too. Hits by aircraft are recorded (`m_air_attacks`, 3 turns).
+- Options: "stay" adds "enemy aircraft hit your units near here on the last 2 turns and you cannot shoot at them";
+  a move under air cover adds "under your air defense".
+- An enemy building that fires at the team is remembered for good with its range, seen or not, so raid targets and
+  posts keep out of its reach.
+- Air defense size: one Mobile Anti Aircraft per 8 places of the Defend group, counting the surplus places.
+- Second connectors: a networked building joined to the base along one side only gets a connector on a free cell
+  that also touches another building of the base, one at a time.
+- A link with a connector cell a builder gave up is dropped and found again around that cell (given up cells are
+  skipped for 10 turns).
+- Factories switch to a faster speed only once the free builders' needs for their dearest building are counted
+  out of the stock.
+
+Mocks (m-b13, m-b13b): first in all 6, no assertion. World 9: units took cover 4 times, factories at x2 12 times
+without switching back the next turn; 3 to 6 second connectors a game; 2 and 3 Anti Aircraft turrets on world 0.
+
 ## 2026-11-14: bundle12 (fuel fix, refills, faster factories and a second factory on a surplus, base lanes)
 
 j12-bundle12 (exe bundle12): rank 1 in 8 of 8 (j11: 8), points 1261 (j11: 1120, j10: 1225), worth 5743 (j11: 5575),

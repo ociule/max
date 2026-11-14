@@ -242,6 +242,8 @@ class JevAi final : public NoneAi {
     int32_t m_turn_attacks{0};
     int32_t m_turn_exit_clears{0};
     std::vector<uint32_t> m_turn_cleared_units;
+    /// Building types ordered this turn.
+    std::vector<ResourceID> m_turn_ordered;
     Action m_last_action{Action::STAY};
     int32_t m_units_lost{0};
     /// A hit on an own unit or building by an enemy ground unit, seen or not: where the attacker fired from.
@@ -255,6 +257,24 @@ class JevAi final : public NoneAi {
     };
     /// Hits of the last turns: the attackers' positions answer raids and shelling the team does not see.
     std::vector<Attack> m_attacks;
+    /// Hits by enemy aircraft of the last turns: where they struck and with what. Aircraft strike on the enemy's turn
+    /// and are mostly gone on Jev's own (j12-bundle12 world 9: Ground Attack Planes killed 8 Assault Guns at their
+    /// posts, the units under attack stayed where they were).
+    struct AirAttack {
+        Point target;
+        int32_t turn;
+        ResourceID unit_type;
+    };
+    std::vector<AirAttack> m_air_attacks;
+    /// Enemy aircraft that the unit cannot shoot at hit units near the cell on the last 2 turns, or can hit it there
+    /// now.
+    bool IsAirThreatened(UnitInfo* unit, Point cell) const;
+    /// The cell is close enough to an own Mobile Anti Aircraft or Anti Aircraft turret that aircraft attacking a unit
+    /// there are in the air defense's range.
+    bool IsUnderAirCover(Point cell) const;
+    /// Moves a ground unit under air attack next to the team's air defense; 1 when it moves, 0 when it stays in cover,
+    /// -1 when it has nothing to do with aircraft.
+    int32_t TakeAirCover(UnitInfo* unit);
     /// Raw materials stored at the start of the last turns, oldest first.
     std::vector<int32_t> m_raw_history;
     /// Defend group places beyond the commander's size while raw materials pile up (the user, 2026-11-14: raw
@@ -346,6 +366,8 @@ class JevAi final : public NoneAi {
     void AddProduceOptions(UnitInfo* factory);
     void AddAttackOptions(UnitInfo* unit);
     void AddRefillOptions(UnitInfo* builder);
+    /// The raw materials of the dearest building the controller has this builder type build.
+    int32_t GetDearestBuildCost(ResourceID builder_type) const;
     void AddSurveyOptions(UnitInfo* surveyor);
     nlohmann::ordered_json GetState(UnitInfo* unit) const;
     bool Ask(UnitInfo* unit, const char* instructions);
