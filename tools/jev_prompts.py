@@ -222,7 +222,12 @@ def render_build(o):
             text += f", a station mines up to 16 per turn in all; your base mines raw {m['raw']} " \
                 f"fuel {m['fuel']} gold {m['gold']} per turn from {m['stations']} stations"
     else:
-        text += ', joins your base' if o.get('joins_base') else ', not connected to your base'
+        if 'connectors_needed' in o:
+            # across a lane of the base (bundle12)
+            text += f", not joined to your base: it works once {o['connectors_needed']} connectors join it, which " \
+                'Engineers lay'
+        else:
+            text += ', joins your base' if o.get('joins_base') else ', not connected to your base'
         if 'gives_workers' in o:
             text += f", gives {o['gives_workers']} workers, each Eco-sphere needs 1, you have {o['workers_spare']} spare"
         elif 'workers_spare' in o:
@@ -246,7 +251,8 @@ def render_build(o):
     if 'defense' in o:
         text += ', a defense: ' + describe_stats(o['defense'])
     if 'link' in o:
-        text += f", one of {o['link']['left']} connectors still needed to join the Mining Station at " \
+        text += f", one of {o['link']['left']} connectors still needed to join the " \
+            f"{o['link'].get('type', 'Mining Station')} at " \
             f"{cell(o['link']['mine_at'])} to your base; it works once joined"
     if 'coverage' in o:
         text += describe_coverage(o['coverage'])

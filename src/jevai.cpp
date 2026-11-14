@@ -81,6 +81,10 @@ static constexpr int32_t JevAi_Interceptors = 2;
 /// Cells around a builder searched for building sites.
 static constexpr int32_t JevAi_SiteSearchRadius = 6;
 
+/// Base lanes: blocks of 4 by 4 cells, two by two buildings, with a lane one cell wide between them (the user,
+/// 2026-11-14: one solid block makes it hard to move defenders between threat axes).
+static constexpr int32_t JevAi_LanePitch = 5;
+
 static const char* const JevAi_DirectionNames[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
 static const char* const JevAi_ConstructionInstructions =
@@ -934,6 +938,12 @@ static bool JevAi_IsDefense(ResourceID unit_type) {
     return unit_type == GUNTURRT || unit_type == ARTYTRRT || unit_type == ANTIMSSL || unit_type == ANTIAIR;
 }
 
+/// A building that works only joined to the base: it takes or gives power or workers, mines or stores raw materials.
+static bool JevAi_IsNetworked(ResourceID unit_type) {
+    return unit_type == MININGST || unit_type == ADUMP || Cargo_GetPowerConsumptionRate(unit_type) != 0 ||
+           Cargo_GetLifeConsumptionRate(unit_type) != 0;
+}
+
 nlohmann::ordered_json JevAi::GetDefenseCoverage(ResourceID unit_type, Point site) const {
     const int32_t range =
         UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], unit_type)->GetAttribute(ATTRIB_RANGE);
@@ -1131,9 +1141,8 @@ bool JevAi::GetApproach(std::vector<Point>& cells, Point& origin) const {
     return !cells.empty();
 }
 
-bool JevAi::FindConnectorPath(Point site, int32_t size, std::vector<Point>& path) const {
+bool JevAi::FindConnectorPath(Point site, int32_t size, std::vector<Point>& path, int32_t maximum_length) const {
     // the shortest line of connectors, cell to cell along edges, from a site to a building of the base
-    constexpr int32_t maximum_length = 6;
     constexpr Point steps[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     const auto in_site = [site, size](Point cell) {
         return cell.x >= site.x && cell.x < site.x + size && cell.y >= site.y && cell.y < site.y + size;
@@ -1431,6 +1440,53 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
     return sites;
 }
 
+bool JevAi::IsLaneCell(Point cell) const {
+    if (m_lane_origin.x < 0) {
+        return false;
+    }
+
+    const auto on_lane = [](int32_t offset) {
+        return ((offset % JevAi_LanePitch) + JevAi_LanePitch) % JevAi_LanePitch == JevAi_LanePitch - 1;
+    };
+
+    return on_lane(cell.x - m_lane_origin.x) || on_lane(cell.y - m_lane_origin.y);
+}
+
+bool JevAi::CrossesLane(ResourceID unit_type, Point site) const {
+    // mines stand where the resources are, defenses on the outside, connectors and roads are driven over
+    if (unit_type == MININGST || unit_type == CNCT_4W || unit_type == ROAD || JevAi_IsDefense(unit_type)) {
+        return false;
+    }
+
+    const int32_t size = JevAi_GetSize(unit_type);
+
+    for (int32_t x = site.x; x < site.x + size; ++x) {
+        for (int32_t y = site.y; y < site.y + size; ++y) {
+            if (IsLaneCell(Point(x, y))) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+int32_t JevAi::CountConnectorsToBase(ResourceID unit_type, Point site, std::vector<Point>* path) const {
+    // a building that does not touch the base joins it through 1 or 2 connectors, which only Engineers lay
+    std::vector<Point> connectors;
+
+    if (!JevAi_IsNetworked(unit_type) || CountOwnUnits(ENGINEER) == 0 ||
+        TouchesBase(unit_type, site) || !FindConnectorPath(site, JevAi_GetSize(unit_type), connectors, 2)) {
+        return 0;
+    }
+
+    if (path) {
+        *path = connectors;
+    }
+
+    return static_cast<int32_t>(connectors.size());
+}
+
 bool JevAi::FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) const {
     const int32_t size = JevAi_GetSize(unit_type);
     const Point position(builder->grid_x, builder->grid_y);
@@ -1472,6 +1528,16 @@ bool JevAi::FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) 
 
             } else if (TouchesBase(unit_type, candidate)) {
                 score += 100;
+
+            } else if (const int32_t connectors = CountConnectorsToBase(unit_type, candidate)) {
+                // across a lane: an Engineer joins it with a connector, or two
+                score += 90 - 10 * connectors;
+            }
+
+            // a building on a lane closes the way through the base: after sites that touch the base or join it across a
+            // lane, before sites that stay apart from it
+            if (CrossesLane(unit_type, candidate)) {
+                score -= 60;
             }
 
             if (score > best_score) {
@@ -1862,6 +1928,143 @@ void JevAi::BalanceEconomy() {
 
                 power_left -= Cargo_GetPowerConsumptionRate(MININGST);
             }
+        }
+    }
+}
+
+bool JevAi::FactoriesBusy() const {
+    // every Heavy Vehicle Plant produces: none idle, waiting to release a unit or halted. The Light Vehicle Plant makes
+    // no combat units and often has nothing to make (mock m-b12-w9: it chose nothing while 700 raw materials piled up).
+    int32_t factories = 0;
+
+    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+         ++it) {
+        if ((*it).team != m_team || (*it).hits == 0 || (*it).GetUnitType() != LANDPLT) {
+            continue;
+        }
+
+        ++factories;
+
+        if ((*it).GetOrder() != ORDER_BUILD || (*it).GetBuildList().GetCount() == 0 ||
+            (*it).GetOrderState() == ORDER_STATE_UNIT_READY || (*it).GetOrderState() == ORDER_STATE_BUILD_CANCEL ||
+            (*it).GetOrderState() == ORDER_STATE_BUILD_ABORT) {
+            return false;
+        }
+    }
+
+    return factories > 0;
+}
+
+void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
+    // raw materials piling up are the signal to build more (the user, 2026-11-14: queue in the factories, also at
+    // higher speed, at least for a while). x2 takes 4 times the raw materials a turn for twice the speed, x4 12 times
+    // (Cargo_GetRawConsumptionRate): a Heavy Vehicle Plant 3, 12 and 36 a turn. A human player does it in the build
+    // menu: a halted factory keeps its progress and resumes at the new speed (UnitInfo::BuildOrder).
+    // j11-bundle11: x2 and x4 were offered 10 to 20 times a game and never chosen.
+    constexpr int32_t reserve = 20;
+    Complex* base = GetEconomyComplex();
+
+    if (!base) {
+        return;
+    }
+
+    const auto set_rate = [this, base](UnitInfo& factory, int32_t rate) {
+        const int32_t old_rate = factory.GetBuildRate();
+
+        factory.SetBuildRate(rate);
+        Access_UpdateResourcesTotal(base);
+
+        // the engine halts a factory the base cannot supply next turn
+        if (base->material < 0) {
+            factory.SetBuildRate(old_rate);
+            Access_UpdateResourcesTotal(base);
+
+            return false;
+        }
+
+        return true;
+    };
+
+    // back to normal speed, one factory a turn, as the stock runs low or stops piling up
+    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+         ++it) {
+        UnitInfo& factory = *it;
+
+        if (factory.team != m_team || factory.hits == 0 || !JevAi_IsFactory(factory.GetUnitType()) ||
+            factory.GetBuildRate() <= 1) {
+            continue;
+        }
+
+        const int32_t fast = static_cast<int32_t>(m_fast_factories.size());
+
+        if (raw_stock < reserve + 12 * fast || (!m_raw_surplus && raw_stock < 40) ||
+            factory.GetComplex() != base) {
+            set_rate(factory, 1);
+
+            SDL_Log("Jev %s: %s produces at normal speed again, %d raw materials stored.", GetTeamName(),
+                    JevAi_GetUnitName(&factory).c_str(), raw_stock);
+
+            m_fast_factories.erase(std::remove(m_fast_factories.begin(), m_fast_factories.end(), factory.GetId()),
+                                   m_fast_factories.end());
+
+            return;
+        }
+    }
+
+    // forget factories that finished or stopped
+    m_fast_factories.erase(std::remove_if(m_fast_factories.begin(), m_fast_factories.end(),
+                                          [this](uint32_t id) {
+                                              for (auto it = UnitsManager_StationaryUnits.Begin(),
+                                                        it_end = UnitsManager_StationaryUnits.End();
+                                                   it != it_end; ++it) {
+                                                  if ((*it).GetId() == id) {
+                                                      return (*it).hits == 0 || (*it).GetBuildRate() <= 1;
+                                                  }
+                                              }
+
+                                              return true;
+                                          }),
+                           m_fast_factories.end());
+
+    if (!m_raw_surplus) {
+        return;
+    }
+
+    // faster, one factory a turn: x2 while the stock pays the extra 9 a turn for 5 turns besides the reserve, x4 on a
+    // big stockpile
+    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+         ++it) {
+        UnitInfo& factory = *it;
+
+        if (factory.team != m_team || factory.hits == 0 || !JevAi_IsFactory(factory.GetUnitType()) ||
+            factory.GetComplex() != base || factory.GetOrder() != ORDER_BUILD ||
+            factory.GetBuildList().GetCount() == 0 || factory.GetOrderState() == ORDER_STATE_UNIT_READY ||
+            factory.build_time <= 1 || factory.GetBuildRate() >= 4) {
+            continue;
+        }
+
+        const int32_t fast = static_cast<int32_t>(m_fast_factories.size());
+        const int32_t rate = factory.GetBuildRate() < 2 ? 2 : 4;
+        const int32_t extra = Cargo_GetRawConsumptionRate(factory.GetUnitType(), rate) -
+                              Cargo_GetRawConsumptionRate(factory.GetUnitType(), factory.GetBuildRate());
+
+        if (rate == 4 ? raw_stock < 200 + 36 * fast : raw_stock < reserve + 5 * extra + 12 * fast) {
+            continue;
+        }
+
+        if (set_rate(factory, rate)) {
+            SDL_Log("Jev %s: raw materials pile up (%d stored): %s produces its %s at x%d speed, %d raw materials a "
+                    "turn.",
+                    GetTeamName(), raw_stock, JevAi_GetUnitName(&factory).c_str(),
+                    JevAi_GetTypeName(factory.GetConstructedUnitType()).c_str(), rate,
+                    Cargo_GetRawConsumptionRate(factory.GetUnitType(), rate));
+
+            if (std::find(m_fast_factories.begin(), m_fast_factories.end(), factory.GetId()) ==
+                m_fast_factories.end()) {
+                m_fast_factories.push_back(factory.GetId());
+            }
+
+            return;
         }
     }
 }
@@ -2531,10 +2734,34 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                                    (HasOrBuilds(GREENHSE) || CountOwnUnits(CONSTRCT) >= 2)) ||
                                   m_raw_surplus) &&
                                  outlook.now.limit != "power" && outlook.now.limit != "fuel";
+    // one more Heavy Vehicle Plant when raw materials keep piling up while every factory produces: the Defend group's
+    // extra places did not use them up, or the stock is big (the user, 2026-11-14: the build more signal finds builders
+    // for more factories; mock m-b11: 704 raw materials stored at turn 100). Not while fuel holds back the next
+    // Eco-sphere: the factory would have no power; a power shortage a Power Generator lifts, which its power plans
+    // (mock m-b12-w9: power limited the next Eco-sphere on most turns of a 700 raw stockpile). One factory at a time.
+    const bool factory_being_built =
+        std::any_of(m_sites.begin(), m_sites.end(),
+                    [](const Site& pending) { return JevAi_IsFactory(pending.unit_type); }) ||
+        [this]() {
+            for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+                 it != it_end; ++it) {
+                if ((*it).team == m_team && (*it).hits > 0 && (*it).GetOrder() == ORDER_BUILD &&
+                    (*it).GetBuildList().GetCount() > 0 && JevAi_IsFactory((*it).GetConstructedUnitType())) {
+                    return true;
+                }
+            }
+
+            return false;
+        }();
+    const bool extra_factory_due =
+        !heavy_plant_wanted && !light_plant_due && !factory_being_built && m_raw_surplus &&
+        ((m_surplus_places >= 4 && m_surplus_turns >= 3) || counts.raw_stock >= 100) && FactoriesBusy() &&
+        outlook.now.limit != "fuel";
     // power for the next factory due
-    const int32_t factory_power_planned = heavy_plant_wanted ? Cargo_GetPowerConsumptionRate(LANDPLT)
-                                          : light_plant_due  ? Cargo_GetPowerConsumptionRate(LIGHTPLT)
-                                                             : 0;
+    const int32_t factory_power_planned = heavy_plant_wanted  ? Cargo_GetPowerConsumptionRate(LANDPLT)
+                                          : light_plant_due   ? Cargo_GetPowerConsumptionRate(LIGHTPLT)
+                                          : extra_factory_due ? Cargo_GetPowerConsumptionRate(LANDPLT)
+                                                              : 0;
     const int32_t power_planned = power_needed + factory_power_planned + (eco_needs_power ? eco_power : 0);
     const int32_t generators_planned =
         generators + std::max(0, (power_planned - power_generated + -Cargo_GetPowerConsumptionRate(POWGEN) - 1) /
@@ -2769,8 +2996,19 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 score = (raw + fuel + gold) > 0 ? 40 + raw + fuel + gold : -10;
 
             } else {
-                facts += TouchesBase(unit_type, site) ? ", joins your base" : ", not connected to your base";
-                data["joins_base"] = TouchesBase(unit_type, site);
+                const int32_t connectors_needed = CountConnectorsToBase(unit_type, site);
+
+                if (connectors_needed > 0) {
+                    // across a lane of the base (the user, 2026-11-14)
+                    facts += ", not joined to your base: it works once " + std::to_string(connectors_needed) +
+                             " connectors join it, which Engineers lay";
+                    data["joins_base"] = false;
+                    data["connectors_needed"] = connectors_needed;
+
+                } else {
+                    facts += TouchesBase(unit_type, site) ? ", joins your base" : ", not connected to your base";
+                    data["joins_base"] = TouchesBase(unit_type, site);
+                }
 
                 if (JevAi_IsFactory(unit_type)) {
                     score = (CountOwnUnits(unit_type) == 0) ? 60 : 5;
@@ -2846,10 +3084,14 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                             std::count_if(link.connectors.begin(), link.connectors.end(),
                                           [this](Point cell) { return JevAi_IsSiteFree(m_team, CNCT_4W, cell); });
 
-                        facts += ", one of " + std::to_string(left) +
-                                 " connectors still needed to join the Mining Station at " +
-                                 JevAi_FormatPoint(link.mine) + " to your base; it works once joined";
+                        facts += ", one of " + std::to_string(left) + " connectors still needed to join the " +
+                                 JevAi_GetTypeName(link.unit_type) + " at " + JevAi_FormatPoint(link.mine) +
+                                 " to your base; it works once joined";
                         data["link"] = {{"mine_at", JevAi_PointData(link.mine)}, {"left", left}};
+
+                        if (link.unit_type != MININGST) {
+                            data["link"]["type"] = JevAi_GetTypeName(link.unit_type);
+                        }
                         score = 35;
                         break;
                     }
@@ -2923,6 +3165,9 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 // the Eco-sphere first, was lost, and the team never had a Heavy Vehicle Plant)
                 m_options.back().script = "the base needs a Heavy Vehicle Plant";
 
+            } else if (unit_type == LANDPLT && extra_factory_due) {
+                m_options.back().script = "raw materials pile up and every factory is busy";
+
             } else if (unit_type == POWGEN &&
                        power_needed + factory_power_planned + (eco_needs_power ? eco_power : 0) > power_generated) {
                 // when power is short now and the fuel runs it (j8-bundle8: chosen 62 times of 69); to get ready for
@@ -2975,6 +3220,40 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 break;
             }
         }
+    }
+
+    // fuel holds back the Eco-spheres: the mine with the most fuel that lifts it, without a question, else a Power
+    // Station, which makes twice a Power Generator's power from the same fuel (j11-bundle11 world 3: fuel limited the
+    // second Eco-sphere from turn 46 to 79; a mine on 10 fuel was offered as the fix on turn 52 and Jev took one on
+    // 4 raw materials and no fuel instead)
+    // To get ready for the Eco-sphere after next only once the first one stands or is being built: the first comes first
+    // (j12-bundle12 world 9: a fuel mine scripted for later on turn 31 took the Constructor that built the first
+    // Eco-sphere on turn 32 in j11; first points on turn 58 instead of 46)
+    Option* fuel_fix = nullptr;
+    const bool first_eco_started = HasOrBuilds(GREENHSE);
+
+    for (Option& option : m_options) {
+        if (option.action != Action::BUILD || option.build_rate != 1 || !option.data.contains("eco_limit_fix") ||
+            option.data["eco_limit_fix"].value("limit", "") != "fuel" ||
+            (option.data["eco_limit_fix"].value("when", "") != "now" && !first_eco_started)) {
+            continue;
+        }
+
+        if (option.unit_type == MININGST) {
+            const int32_t fuel = option.data["resources"].value("fuel", 0);
+
+            if (!fuel_fix || fuel_fix->unit_type != MININGST ||
+                fuel > fuel_fix->data["resources"].value("fuel", 0)) {
+                fuel_fix = &option;
+            }
+
+        } else if (option.unit_type == POWERSTN && !fuel_fix && outlook.now.limit == "fuel") {
+            fuel_fix = &option;
+        }
+    }
+
+    if (fuel_fix && fuel_fix->script.empty()) {
+        fuel_fix->script = "the base needs fuel";
     }
 }
 
@@ -5347,6 +5626,33 @@ void JevAi::AddRefillOptions(UnitInfo* builder) {
         return;
     }
 
+    // while the base stores little, a builder that carries enough for the dearest building it builds leaves the rest
+    // to the others (j11-bundle11 world 3: an Engineer took the base's last 2 raw materials a turn from turn 36 to 53,
+    // up to 38 of 40, and stood full until turn 74, while the Constructor scraped 2 a turn together for a fuel mine)
+    if (Complex* base = GetEconomyComplex()) {
+        Cargo stock;
+        Cargo stock_capacity;
+
+        base->GetCargoInfo(stock, stock_capacity);
+
+        if (stock.raw < 20) {
+            int32_t dearest = 0;
+
+            for (const ResourceID unit_type : Builder_GetBuildableUnits(m_team, builder->GetUnitType())) {
+                if (unit_type == POWGEN || unit_type == POWERSTN || JevAi_IsFactory(unit_type) || unit_type == HABITAT ||
+                    unit_type == GREENHSE || unit_type == COMMTWR || unit_type == RADAR || unit_type == ADUMP ||
+                    unit_type == MININGST || JevAi_IsDefense(unit_type)) {
+                    dearest = std::max(dearest, BuildMenu_GetTurnsToBuild(unit_type, m_team) *
+                                                    Cargo_GetRawConsumptionRate(builder->GetUnitType(), 1));
+                }
+            }
+
+            if (dearest > 0 && builder->storage >= dearest) {
+                return;
+            }
+        }
+    }
+
     UnitInfo* nearest = nullptr;
     Point nearest_cell;
     int32_t nearest_distance = INT32_MAX;
@@ -5982,15 +6288,26 @@ void JevAi::Apply(const std::string& answer) {
         case Action::BUILD: {
             const int32_t size = JevAi_GetSize(option->unit_type);
 
-            // a mine away from the base: remember the connectors it needs
+            // a mine away from the base, or a building across a lane: remember the connectors it needs
             if (option->unit_type == MININGST && !TouchesBase(MININGST, option->destination)) {
-                Link link{option->destination, {}};
+                Link link{option->destination, {}, MININGST};
 
                 if (FindConnectorPath(option->destination, 2, link.connectors)) {
                     m_links.push_back(link);
 
                     SDL_Log("Jev %s: the Mining Station at %s needs %d connectors.", GetTeamName(),
                             JevAi_FormatPoint(option->destination).c_str(),
+                            static_cast<int32_t>(link.connectors.size()));
+                }
+
+            } else if (option->unit_type != MININGST) {
+                Link link{option->destination, {}, option->unit_type};
+
+                if (CountConnectorsToBase(option->unit_type, option->destination, &link.connectors) > 0) {
+                    m_links.push_back(link);
+
+                    SDL_Log("Jev %s: the %s at %s is across a lane, it needs %d connectors.", GetTeamName(),
+                            JevAi_GetTypeName(option->unit_type).c_str(), JevAi_FormatPoint(option->destination).c_str(),
                             static_cast<int32_t>(link.connectors.size()));
                 }
             }
@@ -6131,6 +6448,9 @@ void JevAi::BeginTurn() {
         m_raw_history.clear();
         m_surplus_places = 0;
         m_raw_surplus = false;
+        m_surplus_turns = 0;
+        m_lane_origin = Point(-1, -1);
+        m_fast_factories.clear();
         m_threats.clear();
         m_idle_factories.clear();
         m_idle_builders.clear();
@@ -6190,6 +6510,25 @@ void JevAi::BeginTurn() {
 
     BalanceEconomy();
 
+    // the lanes run from the main base's oldest mine, the group of buildings it grew from (the user, 2026-11-13)
+    if (m_lane_origin.x < 0) {
+        uint32_t oldest_id = UINT32_MAX;
+
+        for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+             ++it) {
+            if ((*it).team == m_team && (*it).hits > 0 && (*it).GetUnitType() == MININGST &&
+                (*it).GetOrder() != ORDER_BUILD && (*it).GetId() < oldest_id) {
+                oldest_id = (*it).GetId();
+                m_lane_origin = Point((*it).grid_x, (*it).grid_y);
+            }
+        }
+
+        if (m_lane_origin.x >= 0) {
+            SDL_Log("Jev %s: the base lanes run every %d cells from the Mining Station at %s.", GetTeamName(),
+                    JevAi_LanePitch, JevAi_FormatPoint(m_lane_origin).c_str());
+        }
+    }
+
     // what limits the next Eco-sphere, and what will limit the one after in about 10 turns (the user: a diagnostic of
     // the limiting factor now and 10 turns ahead, to get ready)
     {
@@ -6210,6 +6549,7 @@ void JevAi::BeginTurn() {
         const EconomyCounts counts = CountEconomy();
 
         m_raw_surplus = HasRawSurplus(counts, outlook);
+        m_surplus_turns = m_raw_surplus ? m_surplus_turns + 1 : 0;
 
         if (m_raw_surplus && m_surplus_places < 4) {
             ++m_surplus_places;
@@ -6225,6 +6565,8 @@ void JevAi::BeginTurn() {
             SDL_Log("Jev %s: raw materials run low (%d stored): the Defend group takes %d more unit%s.",
                     GetTeamName(), counts.raw_stock, m_surplus_places, m_surplus_places == 1 ? "" : "s");
         }
+
+        AdjustFactorySpeed(counts.raw_stock);
 
         m_raw_history.push_back(counts.raw_stock);
 
@@ -6302,24 +6644,28 @@ void JevAi::BeginTurn() {
                                  }),
                   m_links.end());
 
-    // a mine standing outside the powered base has no power: lay connectors to the base
+    // a mine standing outside the powered base has no power: lay connectors to the base; so does a building across a
+    // lane, which takes or gives power, workers or storage
     if (Complex* base = GetEconomyComplex()) {
         for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
              ++it) {
             const Point mine((*it).grid_x, (*it).grid_y);
+            const ResourceID type = (*it).GetUnitType();
 
-            if ((*it).team != m_team || (*it).hits == 0 || (*it).GetUnitType() != MININGST ||
+            if ((*it).team != m_team || (*it).hits == 0 || !JevAi_IsNetworked(type) ||
                 (*it).GetOrder() == ORDER_BUILD || (*it).GetOrder() == ORDER_IDLE || !(*it).GetComplex() ||
-                (*it).GetComplex() == base ||
+                (*it).GetComplex() == base || TouchesBase(type, mine) ||
                 std::any_of(m_links.begin(), m_links.end(), [mine](const Link& link) { return link.mine == mine; })) {
                 continue;
             }
 
-            Link link{mine, {}};
+            Link link{mine, {}, type};
 
-            if (FindConnectorPath(mine, 2, link.connectors)) {
-                SDL_Log("Jev %s: the Mining Station at %s is not joined to the powered base, it needs %d connectors.",
-                        GetTeamName(), JevAi_FormatPoint(mine).c_str(), static_cast<int32_t>(link.connectors.size()));
+            if (type == MININGST ? FindConnectorPath(mine, 2, link.connectors)
+                                 : FindConnectorPath(mine, JevAi_GetSize(type), link.connectors, 2)) {
+                SDL_Log("Jev %s: the %s at %s is not joined to the powered base, it needs %d connectors.",
+                        GetTeamName(), JevAi_GetTypeName(type).c_str(), JevAi_FormatPoint(mine).c_str(),
+                        static_cast<int32_t>(link.connectors.size()));
 
                 m_links.push_back(link);
             }
@@ -6906,7 +7252,7 @@ bool JevAi::CheckEndTurn() {
                 if (connector != m_options.end()) {
                     const Option chosen = *connector;
 
-                    ApplyScripted(chosen, "a mine waits for this connector");
+                    ApplyScripted(chosen, "a building waits for this connector");
 
                     return true;
                 }

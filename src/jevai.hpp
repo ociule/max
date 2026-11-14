@@ -158,10 +158,12 @@ class JevAi final : public NoneAi {
         EconomyLimit later;
     };
 
-    /// A Mining Station site away from the base and the connectors that join it to the base.
+    /// A building site away from the base, a Mining Station or a building across a lane, and the connectors that join
+    /// it to the base.
     struct Link {
         Point mine;
         std::vector<Point> connectors;
+        ResourceID unit_type{MININGST};
     };
 
     State m_state{State::SELECT};
@@ -259,6 +261,23 @@ class JevAi final : public NoneAi {
     /// materials piling up is the signal to build more); they go again as the stock runs low.
     int32_t m_surplus_places{0};
     bool m_raw_surplus{false};
+    /// Turns in a row that raw materials piled up: a second factory once the extra places did not use them up.
+    int32_t m_surplus_turns{0};
+    /// Lanes through the base, one cell wide every JevAi_LanePitch cells from the main base's oldest mine: buildings
+    /// keep off them so that units cross the base between threat axes (the user, 2026-11-14), connectors join the
+    /// blocks across them. Set once the first mine stands.
+    Point m_lane_origin{-1, -1};
+    bool IsLaneCell(Point cell) const;
+    bool CrossesLane(ResourceID unit_type, Point site) const;
+    /// The connectors, 1 or 2, an Engineer lays to join a building site to the base; 0 when it touches the base or
+    /// cannot be joined so.
+    int32_t CountConnectorsToBase(ResourceID unit_type, Point site, std::vector<Point>* path = nullptr) const;
+    /// Factories switched to a faster speed while raw materials pile up (UnitInfo::GetId()).
+    std::vector<uint32_t> m_fast_factories;
+    /// Raw materials pile up: the factories produce faster, and back at normal speed as the stock runs low.
+    void AdjustFactorySpeed(int32_t raw_stock);
+    /// Every Heavy Vehicle Plant produces, none idle or waiting.
+    bool FactoriesBusy() const;
     /// Mobile units lost this game by type: replacements of units that keep dying stop being scripted or offered.
     std::map<ResourceID, int32_t> m_lost_by_type;
     /// The turn the cells around a walled in factory were last logged: once a turn is enough to see why.
@@ -306,7 +325,7 @@ class JevAi final : public NoneAi {
     bool LeavesExits(ResourceID unit_type, Point site) const;
     std::vector<Point> FindDefenseSites(UnitInfo* builder, ResourceID unit_type) const;
     std::vector<Point> FindMineSites(UnitInfo* builder = nullptr, bool fuel_first = false) const;
-    bool FindConnectorPath(Point site, int32_t size, std::vector<Point>& path) const;
+    bool FindConnectorPath(Point site, int32_t size, std::vector<Point>& path, int32_t maximum_length = 6) const;
     std::vector<Point> GetLinkCells(UnitInfo* builder) const;
     void RememberEnemies();
     bool GetBaseCenter(Point& center, int32_t& extent) const;

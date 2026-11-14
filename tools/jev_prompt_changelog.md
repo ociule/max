@@ -3,6 +3,63 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-14: bundle12 (fuel fix, refills, faster factories and a second factory on a surplus, base lanes)
+
+j12-bundle12 (exe bundle12): rank 1 in 8 of 8 (j11: 8), points 1261 (j11: 1120, j10: 1225), worth 5743 (j11: 5575),
+Jev lost 110 and destroyed 63 (j11: 84 and 67), $0.075 (j11: $0.059), 1237 questions (j11: 873). Per game:
+w0 169/120 (j11 153/156), w3 157/159 (j11 102/69), w6 171/170 (j11 129/149), w9 153/162 (j11 186/176). World 3: the
+fuel fix came without a question 2 to 3 times a game, first points on turns 49 and 51. World 9: factories at x2 7
+and 4 times, the second Heavy Vehicle Plant scripted 3 times, 4 and 3 factories built; raw at most 105 (j11 mock: 700).
+Lanes: 3 to 11 buildings a game across a lane, joined by 6 to 12 scripted connectors; 22 connector sites given up in
+8 games (a unit on the cell or the walk too long); the building got its connector on a later turn. No assertion,
+no turn by timer.
+Costs and open points:
+- World 9 lost 21 and 26 (j11: 14 and 9). Ground Attack Planes killed most Assault Guns: 18 and 40 plane hits, 1 anti
+  air unit. On turns 89 to 97 of game 2 they also destroyed four lane connectors. That split the base, and a Heavy
+  Vehicle Plant and three Eco-spheres were off at turn 100. Engineers rebuilt the connectors within a turn or two,
+  but the planes kept cutting. A block joined by a single connector is a single point of failure.
+- Military questions on world 0 rose from 106 to 377: Scouts and Assault Guns asked 100 times each in game 2.
+- World 9 points fell to 153 and 162 (j11: 186 and 176), first points on turn 58 (j11: 46). On turn 31 the fuel
+  mine was scripted to get ready for the Eco-sphere after next, and it took the Constructor that built the first
+  Eco-sphere on turn 32 in j11. Fixed after the batch (exe bundle12b, mock m-b12c-w9: the first Eco-sphere on turn 31,
+  the fuel mine on 41): the fuel fix is scripted for later only once an Eco-sphere stands or is being built.
+- Faster factories switch back after about a turn: a Constructor often takes 56 to 60 raw materials right after the
+  switch. The halts after it were the Eco-sphere power rule, not raw materials. In world 0 game 2, Scouts and Assault
+  Guns were asked about 100 times each, at most 8 questions a turn from turn 44 on: sustained contact, no loop.
+
+Why (j11-bundle11 world 3, both games): fuel held back the second Eco-sphere from turn 46 to 79. One mine mined 8
+raw materials and 8 fuel; the factories took 6 of the 8 raw. From turn 36 to 53 an Engineer took the base's last 2
+raw materials a turn, up to 38 of 40, and stood full until turn 74, while the Constructor scraped 2 a turn together
+for a mine. On turn 52 a mine on 10 fuel was offered as the fix for the fuel limit; Jev took one on 4 raw materials
+and no fuel, and the fuel mine came on turn 75 and 86. In all 8 games, faster production (x2, x4) was offered 10 to
+20 times a game and never chosen; the raw surplus rule added Defend group places but never a factory (mock m-b11: 704
+stored). The user, 2026-11-14: the build more signal queues in the factories, also at higher speed at least for a
+while, and finds builders for more factories; one solid block of buildings makes it hard to move defenders between
+threat axes.
+
+- Refills: while the base stores less than 20 raw materials, a builder that carries enough for the dearest building
+  it builds takes no more.
+- Fuel: when fuel limits the next Eco-sphere, or the one after in about 10 turns, the mine with the most fuel that
+  lifts it is built without a question; else, when fuel limits now, a Power Station.
+- Faster factories: while raw materials pile up, a factory that produces switches to x2 once the stock pays the extra
+  9 a turn for 5 turns beyond a reserve of 20; to x4 from 200 stored. One factory a turn; back to x1 one a turn below
+  20 plus 12 per fast factory, or below 40 once raw stops piling up. The switch is what a human does in the build
+  menu: a halted factory keeps its progress and resumes at the new speed. The game's own check keeps the next turn's
+  balance from going negative.
+- A second Heavy Vehicle Plant, without a question, when raw materials keep piling up (the 4 extra places filled for
+  3 turns, or 100 stored) while every Heavy Vehicle Plant produces, unless fuel limits; its power is planned, so a
+  Power Generator comes with it. One factory at a time.
+- Base lanes: a lane one cell wide every 5 cells, measured from the oldest mine. That makes blocks of 4 by 4 cells, two
+  by two buildings. Buildings keep off the lanes, except mines and defenses. A site across a lane is joined by 1 or 2
+  connectors, which Engineers lay without a question ("a building waits for this connector"). Connectors are offered
+  only for buildings that take or give power or workers, or mine or store raw materials. A lane site comes after sites
+  that touch the base or join it across a lane, and before sites that stay apart from it.
+
+Mocks (m-b12, m-b12b; worlds 9, 3, 0, 6): first in all, no assertion, no "no free cell". Points 43/106/86/74 and
+43/93/112/111, against 45/105/51/43 in the bundle 11 mocks. On world 3 the fuel mine came on turn 48 without a
+question. On worlds 9 and 6 the second Heavy Vehicle Plant came on turns 78 and 87; on world 9 the factories
+switched to x2 25 times.
+
 ## 2026-11-14: bundle11 (raid response, unseen attackers, factory pockets, raw surplus builds more)
 
 j11-bundle11 (exe bundle11): rank 1 in 8 of 8 (j10: 8), points 1120 (j10: 1225; world 3 69 and 102 against 146 and
