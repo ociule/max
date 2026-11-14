@@ -3,7 +3,119 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
-## 2026-11-13: next bundle, not yet tested in a batch (air defense, interceptors, defend on first contact)
+## 2026-11-14: bundle10 (economy outlook, Power Stations, factory exits, Eco-spheres before factories)
+
+j10-bundle10 (exe bundle10): rank 1 in 8 of 8 games (j8: 7, j9b: 7), points 1225 (j8: 388, j9b: 384), $0.048 (j8:
+$0.087), 742 questions (j8: 1353), Jev lost 74 units and buildings (j8: 50, j9b: 128). A Power Station in every
+game; the second Eco-sphere on turns 33 to 46 (j8: 47 to 91), 3 to 6 Eco-spheres powered at turn 99 (j8: 0 to 3).
+Still: world 9 game 1 had its Heavy Vehicle Plant walled in from turn 69 (the new log: Radars and Gun Turrets on 9
+of its 12 cells, placed while it was being built, two cells blocked ground, a Tank and an Assault Gun on the last two
+that could not be moved aside); 30 second turns 0 to 5 per game. Fix after j10 (untested in a batch): a factory being
+built has exits too, for defense sites and for the two-exit rule.
+
+- Economy outlook (the user: a diagnostic of the limiting factor now and in 10 turns, to get ready, with proposals to
+  Jev). One count of the economy (`CountEconomy`) for the build gates and the outlook; the chain for the next
+  Eco-sphere: factory, workers, power, fuel, raw, Constructor; now with the planned buildings, in 10 turns with what is
+  being built standing and the next Eco-sphere built. A log line per turn, `state.economy` in construction and
+  production questions, and option facts "it lifts what limits the next Eco-sphere now: fuel" on Heavy Vehicle Plant,
+  Habitat, Power Generator, Power Station, Mining Station (fuel from 4 a turn, raw), Surveyor and Constructor; while
+  raw limits, production says it uses the raw the next Eco-sphere needs and "produce nothing" that it keeps it. A
+  Habitat, a Power Generator and a Power Station are offered (not scripted) when they lift the 10 turn limit.
+  Reviewed against the engine source by a separate review (2026-11-14): fixed a race in the factory halt, fuel of
+  switched off mines counted twice, mines being built surveyed at the builder's cell, power and fuel confused when a
+  Power Station idles, networks other than the base counted, builders walking to sites and Constructors in production
+  not counted, idle factories counted as using power, stored raw beyond capacity. Known gap: with no surveyed fuel near
+  the base and the Light Vehicle Plant not yet built, only the starting Surveyor finds fuel.
+- Power Station (6 power for 6 fuel, twice a Power Generator's per fuel) offered when fuel or power limits; power
+  counts only what the fuel runs, stations first, as the engine does; BalanceEconomy keeps the stations' fuel.
+- The Light Vehicle Plant only after a second mine and when power or fuel do not limit the next Eco-sphere.
+- Eco-spheres before factories: when an Eco-sphere has no power and no enemy is near, a Mining Station without fuel
+  gives its power (with 50 raw materials stored), else a factory halts; the engine shuts Eco-spheres down first.
+- Factory exits: two kept free, posts and refill spots off them, the cells around a walled in factory logged once a
+  turn (j9b world 9: a Heavy Vehicle Plant held its unit for 37 turns, 10 slow turns).
+- A factory the engine halted resumes its own production instead of a new order (j9 world 3: 7 orders in 13 turns).
+- A building site a builder gave up is not offered again for 10 turns (mock m-b10-w9: the only Engineer walked to an
+  unreachable Connector site from turn 69 to 100, so no Power Generator was built).
+- Long range units: no charge they would win, only the last resort (j9b: 25 Assault Guns lost, j8: 14).
+- Scouts offered until 24 are lost (the user), and they avoid areas where 3 were lost without a known cause.
+
+## 2026-11-13: bundle9 (Light Vehicle Plant, Scouts in the task groups, fewer questions, split attack approach)
+
+j9-bundle9 (exe bundle9, the Light Vehicle Plant scripted first): rank 1 in 4 of 8 games (j8: 7 of 8), points 86 (j8:
+388), $0.077. The Light Vehicle Plant took the only Constructor's first turns: the Heavy Vehicle Plant came on turns 21
+to 48 (j8: 17 to 22), the first Eco-sphere on 41 to 93 or never, 4 games without points. 60 Scouts lost (j8: 6), and
+6 Constructors and 5 Engineers (j8: 1), late in games already lost. Fix (bundle9b): the Heavy Vehicle Plant first
+without a question, the Light Vehicle Plant without a question once the Heavy one stands or is being built and the
+first Eco-sphere is started or a second Constructor exists, and not offered before; the power plan in that order;
+Scouts are no longer offered after 6 are lost (batch j9b-bundle9b).
+
+j9b-bundle9b (exe bundle9b): rank 1 in 7 of 8 games (j8: 7 of 8), points 384 (j8: 388), $0.061 (j8: $0.087), 942
+questions (j8: 1353). First points on turns 40 to 48 (j8: 48 to 91, one game never); the second Eco-sphere only on
+turns 50 to 100 (j8: 47 to 53): the scripted Habitat, Eco-sphere and Light Vehicle Plant come before the second mine
+(turns 47 to 77, j8: 30 to 65), raw per turn is lower, and the Light Vehicle Plant's power leaves none for a second
+Eco-sphere. Jev lost 128 units and buildings (j8: 50), 49 of them Scouts; Jev chose Scouts for the interceptor and
+raid spotter places 6 to 8 times a game. After j9b, for the next batch (the user: they may
+still be useful): the limit is 24 Scouts lost, and Scouts avoid areas where 3 Scouts were lost within 6 cells without a
+known cause (no visible enemy and no known defense in reach): searches for the enemy base, picket posts, the screen's
+and spotters' posts, and interceptor chases skip such cells.
+
+j8-bundle8 result: rank 1 in 7 of 8 games (j7: 6 of 8), points 388 (j7: 401), Jev lost 50 units and buildings (j7:
+92), $0.087 for 8 games. The new raid, support and gold features barely ran: the Light Vehicle Plant was offered 174
+times and never chosen, so there were no Scouts, Surveyors, Engineers, Mobile Anti Aircraft, Repair Units or Supply
+Trucks beyond the starting units (two Engineers made every Connector, generator, turret and Storage Unit).
+
+- Light Vehicle Plant without a question once offered, one per team, then the Heavy Vehicle Plant without a question
+  while the team has none; the power plan counts the next factory missing (the user: Jev should definitely build a
+  Light Vehicle Plant, Scouts give task groups vision, screen, scout and are light defense). The scripted Habitat and
+  first Eco-sphere wait for the Heavy Vehicle Plant (mock m-b9-w3: they took the only Constructor first, it was lost,
+  and the team never had a Heavy Vehicle Plant). Scout production stops being scripted after 3 Scouts are lost (m-b9-w3:
+  the screen was lost and replaced 13 times), the Repair Unit after 2 are lost, and Surveyors are no longer offered
+  after 3 are lost (m-b9b-w3: 10 produced, 10 lost; they survey by themselves and wander into the enemy).
+- Scout roles, filled in order from Scouts beyond the Scout group: the Defend group's screen (5 cells ahead of the
+  group's posts toward the enemy), interceptors once enemies are seen, the Raid group's spotter (3 cells ahead of the
+  group's waypoint, with the group while it gathers). Production: Scouts for the Scout group (until the enemy base is
+  found) and the screen without a question; the interceptors and the raid spotter are offered.
+- Defenders, raiders and spotters on sentry move when their post is more than 5 cells from where the group now holds
+  (the enemy's side became known); before, a sentry stayed at a post chosen toward the map center.
+- Raid targets: only weapons that hit ground units count as cover (classic's 7 to 11 Anti Aircraft turrets made every
+  target look covered, the Raid group never set out on worlds 3 and 9). Posts no longer avoid Anti Aircraft either.
+- Eco-sphere chain: a Habitat without a question when workers are short and power can run another Eco-sphere; the
+  first Eco-sphere without a question, both once a Heavy Vehicle Plant stands or is being built (j8 w0 r2: Habitat offered 16 times, never chosen, 0 points).
+- Fewer questions, picks Jev made anyway in j8: Power Generator (62 of 69), Storage Unit (30 of 31), Tank for an open
+  front line place (66 of 76); a Repair Unit once the Defend group has 3 combat units.
+- A unit below half its hits in contact without a Repair Unit gets "pull back into your base, behind its defenses".
+- Attacks out of range: a plain move to the firing cell, then the shot. The engine's approach path for a computer
+  team's attack could leave the unit waiting for the 30 second unit timeout, and Jev chose the same attack up to 6
+  times a turn (m-b4-w0, j7 world 0: 4 such turns a game).
+- In the batch for the first time: the base as the network of the oldest standing mine, and the refill loop fix.
+
+## 2026-11-13: j8-bundle8 (exe bundle8: economy repair, gold and upgrades, repair and resupply, raid group)
+
+On top of the committed 184b5fd bundle (air defense, interceptors, fight estimate, counter-battery, cheaper questions):
+
+- Economy stall (j7-groups4 w0 r2: raw 0 for 43 turns from turn 58): three new mines were joined by connectors to a
+  detached group of Gun Turrets, not to the powered base, and never had power. The base is now the network with the
+  most Power Generators (after j8 started: the network of the oldest standing mine, the user's rule, so that the base
+  moves on when the original mine is destroyed), only its buildings count as joining the base, mines outside it get connectors to it, and
+  connectors a mine waits for are built without a question. Mining capacity facts come from the powered base.
+- Gold: a Gold Refinery (5 gold a turn into credits) is offered once a factory stands and the base's mines can give
+  its gold with spare power; mines give a working refinery its gold right after the generators' fuel; credits buy
+  upgrades without a question (attack, armor, hits, range of the types the team fights with, most units per credit).
+- Repair and resupply: one Repair Unit and one Supply Truck as the Defend group's support once it has 3 combat units;
+  both are scripted (service the neediest unit out of danger, refill at the base when empty, wait in the base). A
+  unit below half its hits in contact gets a "pull back to your Repair Unit" option.
+- Raid group (default 2, commander option 0, 2, 4): combat units beyond the Defend group's size, fastest first; sets
+  out when full and an enemy unarmed building outside known defense ranges is known (Eco-sphere, then mine, then
+  other); moves as a group one waypoint a turn (the slowest raider's speed); Jev decides on contact (attack, charge by
+  the fight estimate); comes home after losing half. Commander instructions describe it.
+- Fix: a refill that brings nothing ends the unit's turn (mock m-b4-w0: a Constructor refilled 30 times at 36).
+- Mock checks m-b4 (worlds 0, 3, 6, 9): all to turn 100, no assertions; 12801 logged options render.
+- Found during j8 (fixed after bundle8, not in the batch): a Constructor walking on to its site right after another
+  unit's refill took the refill's ending for its own and looped (289784 log lines in one turn) until the turn timed
+  out, so the team's remaining units did not act. Also in j7-groups4: 5 of 8 games (up to 2.3 million lines). The
+  last action is now reset between units and set by the walk to a site.
+
+## 2026-11-13: bundle committed as 184b5fd (air defense, interceptors, defend on first contact)
 
 From the j7-groups4 logs: classic's first aircraft came on turns 85-95 (an AWAC, then one Ground Attack Plane, which hit
 Jev 12 times in w0 r2 and w9 r1); Jev saw them at turns 85-98, was offered an Anti Aircraft among other builds and

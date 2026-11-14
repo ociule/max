@@ -60,6 +60,11 @@ class JevAi final : public NoneAi {
         nlohmann::ordered_json data;
         /// Build speed: 1, 2 or 4; 0 lets the controller choose.
         int32_t build_rate{0};
+        /// Why the controller takes this option without asking Jev; empty: Jev chooses.
+        std::string script;
+        /// An attack out of range: the cell to fire from, reached this turn.
+        bool approach{false};
+        Point fire_cell;
     };
 
     /// A building site a builder is still walking to.
@@ -91,12 +96,66 @@ class JevAi final : public NoneAi {
         bool building;
         /// Weapon range, 0 for unarmed units and buildings.
         int32_t range;
+        ResourceID unit_type{INVALID_ID};
     };
 
     struct Threat {
         int32_t turn;
         int32_t near_base;
         int32_t outranging;
+    };
+
+    /// The economy as the build gates and the economy outlook see it. "Planned" counts standing buildings and those
+    /// being built, as the classic AI does; power plants only give what the base's fuel can run.
+    struct EconomyCounts {
+        int32_t power_needed{0};
+        /// Power of all planned plants, whether fuel runs them or not.
+        int32_t power_nominal{0};
+        int32_t generators{0};
+        int32_t stations{0};
+        int32_t workers_needed{0};
+        int32_t workers_given{0};
+        int32_t factories{0};
+        int32_t mines_standing{0};
+        int32_t eco_spheres{0};
+        /// Fuel the base's mines can give per turn, switched off mines included; later adds mines being built.
+        int32_t fuel_capacity{0};
+        int32_t fuel_capacity_later{0};
+        int32_t idle_mine_fuel{0};
+        int32_t raw_stock{0};
+        int32_t raw_capacity{0};
+        int32_t raw_income{0};
+        int32_t raw_income_later{0};
+        /// Raw materials the base's factories use per turn while they produce.
+        int32_t raw_drain{0};
+        int32_t constructors{0};
+        int32_t constructors_free{0};
+        int32_t constructors_free_in_10{0};
+        int32_t constructor_free_turns{-1};
+        int32_t constructors_in_production{0};
+        /// Raw materials the free Constructors carry.
+        int32_t raw_carried_free{0};
+        int32_t spare_power{0};
+        bool enemies_seen{false};
+        Cargo base_stock;
+        Cargo base_capacity;
+        Cargo mining;
+        Cargo mining_capacity;
+    };
+
+    /// What limits the next Eco-sphere: the first requirement not met, in the order factory, workers, power, fuel,
+    /// raw materials, Constructor; "none" when one can be started.
+    struct EconomyLimit {
+        std::string limit{"none"};
+        std::string why;
+        std::vector<std::string> all;
+    };
+
+    /// The limit now for the next Eco-sphere, and in about 10 turns for the one after it, once what is being built
+    /// stands and the next one is built: what to get ready.
+    struct EconomyOutlook {
+        EconomyLimit now;
+        EconomyLimit later;
     };
 
     /// A Mining Station site away from the base and the connectors that join it to the base.
@@ -127,6 +186,18 @@ class JevAi final : public NoneAi {
     int32_t m_scout_size{1};
     /// Scouts of the Defend group (UnitInfo::GetId()) that chase enemy raiders near the base, once enemy units are seen.
     std::vector<uint32_t> m_interceptors;
+    /// Scouts that give a task group vision (UnitInfo::GetId(), 0: none): the Defend group's screen a few cells ahead
+    /// of its posts, and the Raid group's spotter, which goes with the group.
+    uint32_t m_defend_spotter{0};
+    uint32_t m_raid_spotter{0};
+    /// The Raid group: combat units beyond the Defend group's size that go for the enemy's Eco-spheres, mines and
+    /// builders where no defenses cover them, together, one waypoint a turn.
+    int32_t m_raid_size{2};
+    std::vector<uint32_t> m_raiders;
+    bool m_raid_launched{false};
+    int32_t m_raiders_at_launch{0};
+    Point m_raid_target;
+    Point m_raid_waypoint;
     /// Posts of the Defend group: unit (UnitInfo::GetId()) and its post.
     std::vector<std::pair<uint32_t, Point>> m_posts;
     /// Why the commander is asked next, empty when not; the turn it was last asked.
@@ -148,12 +219,16 @@ class JevAi final : public NoneAi {
     std::vector<uint32_t> m_lost;
     SmartPointer<UnitInfo> m_unit;
     SmartPointer<UnitInfo> m_refill_source;
+    /// The unit's load before its refill: a refill that brings nothing ends its turn.
+    int32_t m_refill_before{0};
     std::vector<Option> m_options;
     // movement points from the asked unit to each map cell along the pathfinder's own costs, -1 where no path
     std::vector<int32_t> m_reach;
     std::string m_question;
     Option m_pending_build{};
     bool m_has_pending_build{false};
+    /// An attack whose unit first moves to its firing cell; it fires once the move ends.
+    SmartPointer<UnitInfo> m_pending_attack;
     Point m_move_start;
     uint64_t m_wait_start{0};
     int32_t m_unit_picks{0};
@@ -167,6 +242,17 @@ class JevAi final : public NoneAi {
     std::vector<uint32_t> m_turn_cleared_units;
     Action m_last_action{Action::STAY};
     int32_t m_units_lost{0};
+    /// Mobile units lost this game by type: replacements of units that keep dying stop being scripted or offered.
+    std::map<ResourceID, int32_t> m_lost_by_type;
+    /// The turn the cells around a walled in factory were last logged: once a turn is enough to see why.
+    int32_t m_exit_logged_turn{-1};
+    /// Building sites a builder gave up and the turn: not offered again for 10 turns (mock m-b10-w9: the only Engineer
+    /// walked to the same unreachable Connector site from turn 69 to 100, giving up 9 times).
+    std::vector<std::pair<Point, int32_t>> m_given_up_sites;
+    bool IsGivenUpSite(Point site) const;
+    /// Where Scouts were lost with no visible enemy and no known defense in reach: three within a few cells make an
+    /// area Scouts avoid (the user, 2026-11-13).
+    std::vector<Point> m_unexplained_scout_losses;
     int32_t m_explored_cells{0};
     /// Turns the base started with full raw material storage, and the raw materials mined on them, which are lost.
     int32_t m_raw_full_turns{0};
@@ -181,8 +267,15 @@ class JevAi final : public NoneAi {
     int32_t GetDistanceToUnexplored(Point point) const;
     int32_t GetDanger(UnitInfo* unit, Point point, int32_t* nearest_enemy) const;
     int32_t CountOwnUnits(ResourceID unit_type) const;
+    /// A building of this type stands, is being built or a builder walks to its site.
+    bool HasOrBuilds(ResourceID unit_type) const;
     bool GetBasePosition(Point& position) const;
     Complex* GetEconomyComplex() const;
+    EconomyCounts CountEconomy() const;
+    EconomyOutlook GetEconomyOutlook(const EconomyCounts& counts) const;
+    EconomyOutlook GetEconomyOutlook() const { return GetEconomyOutlook(CountEconomy()); }
+    /// Adds what an option fixes in the economy outlook to its facts and data.
+    void TagEconomyFix(Option& option, const EconomyOutlook& outlook) const;
     int32_t GetDistanceToOwnBuilder(Point point) const;
     bool TouchesBase(ResourceID unit_type, Point site) const;
     bool FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) const;
@@ -229,10 +322,25 @@ class JevAi final : public NoneAi {
     int32_t ScriptToPost(UnitInfo* unit, Point anchor, const char* role);
     int32_t ScriptScanner(UnitInfo* unit);
     int32_t ScriptScout(UnitInfo* unit);
+    void SpendGold();
+    bool IsRaider(UnitInfo* unit) const;
+    void AssignRaiders();
+    bool FindRaidTarget(Point& target) const;
+    int32_t ScriptRaider(UnitInfo* unit);
+    int32_t ScriptSupport(UnitInfo* unit);
+    void AddRepairOption(UnitInfo* unit);
     bool IsInterceptor(UnitInfo* unit) const;
     void AssignInterceptors();
     bool FindRaider(UnitInfo* unit, Point& at) const;
     int32_t ScriptInterceptor(UnitInfo* unit);
+    /// A Scout with a role in a task group: an interceptor or a spotter.
+    bool HasScoutRole(UnitInfo* unit) const;
+    int32_t ScriptSpotter(UnitInfo* unit);
+    /// Where the unit's task group wants its post now.
+    bool GetPostAnchor(UnitInfo* unit, Point& anchor) const;
+    bool IsPostStale(UnitInfo* unit) const;
+    /// A cell where Scouts keep dying without a known cause.
+    bool IsScoutDeathZone(Point cell) const;
     int32_t CountAntiAirTurrets() const;
     void ApplyScripted(const Option& option, const char* reason);
     void CheckCommandTriggers();

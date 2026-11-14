@@ -69,7 +69,9 @@ INSTRUCTIONS = {
         'You command the military of your team in M.A.X., a turn-based strategy game. You set the size of your '
         'task groups; the game moves their units, and factories produce combat units only to fill open places in '
         'a group. The Defend group holds posts on the way enemies come to your base, on sentry; the Scout group '
-        'searches for the enemy base and watches the way in. Every combat unit costs raw materials that '
+        'searches for the enemy base and watches the way in; the Raid group, filled once the Defend group is full, '
+        "goes together for the enemy's Eco-spheres, mines and builders where no defenses cover them, and comes home "
+        'when it lost half of its units. Every combat unit costs raw materials that '
         'Eco-spheres, mines and power also need, and Eco-spheres score the points that win; a team is eliminated '
         'when it has no armed unit or building, no working factory, and not both a Constructor and an Engineer. '
         'You are asked only when something changed; the state says what (why_asked) and gives your current plan '
@@ -89,6 +91,7 @@ ROLES = {
     'GOLDSM': 'extra storage for gold;',
     'HABITAT': 'dwelling, gives workers to training halls, research centres and eco-spheres;',
     'RESEARCH': 'research centre, slowly upgrades units, needs workers;',
+    'COMMTWR': 'Gold Refinery, turns 5 mined gold per turn into credits that buy upgrades for your units;',
     'GREENHSE': 'Eco-sphere, scores 1 point every turn while it works and holds the points it scored: if it is '
                 'destroyed, they are lost; points decide the game;',
     'DEPOT': 'repairs and reloads land units next to it;',
@@ -129,6 +132,22 @@ ROLES = {
 ROLES_BY_NAME = {
     'Personnel Carrier': 'armored transport for infantry;',
 }
+
+
+def describe_eco_fix(o):
+    """What an option lifts in the economy outlook: the limit of the next Eco-sphere now or of the one after."""
+    text = ''
+    if 'eco_limit_fix' in o:
+        f = o['eco_limit_fix']
+        if f['limit'] == 'none':
+            text += ', nothing limits the next Eco-sphere: this one can start now'
+        elif f['when'] == 'now':
+            text += f", it lifts what limits the next Eco-sphere now: {f['limit']}"
+        else:
+            text += f", it lifts what will limit the Eco-sphere after next in about 10 turns: {f['limit']}"
+    if o.get('eco_limit_uses_raw'):
+        text += ', it uses raw materials the next Eco-sphere needs'
+    return text
 
 
 def article(name):
@@ -235,6 +254,7 @@ def render_build(o):
         st = o['storage']
         text += f", stores raw materials: your base holds {st['base_raw']} of {st['capacity']} and loses what it mines " \
             f"while full; this adds {st['adds']}"
+    text += describe_eco_fix(o)
     if 'speed' in o:
         sp = o['speed']
         text += f", built at x{sp['rate']} speed: {sp['turns']} turn{'' if sp['turns'] == 1 else 's'} and " \
@@ -274,7 +294,16 @@ def render_produce(o):
                  'defend_air': f", the Defend group's air defense: enemy aircraft were seen, it has {g['has']} of {g['size']}",
                  'defend_interceptors': ", fills an interceptor place in the Defend group: it chases enemy raiders such "
                                         f"as Scouts near the base and the builders, the group has {g['has']} of {g['size']}",
-                 'scouts': f", fills a place in the Scout group, which has {g['has']} of {g['size']}"}[g['group']]
+                 'scouts': f", fills a place in the Scout group, which has {g['has']} of {g['size']}",
+                 'defend_screen': ", the Defend group's screen: it watches from a few cells ahead of the group's "
+                                  "posts, so the group sees the enemy coming, the group has none",
+                 'raid_spotter': ", the Raid group's spotter: it goes with the group and sees ahead of it, the group "
+                                 "has none",
+                 'raid': f", fills a place in the Raid group, which has {g['has']} of {g['size']}",
+                 'defend_repair': ", the Defend group's support: it repairs damaged units, the group has none",
+                 'defend_supply': ", the Defend group's support: it reloads units low on ammunition, the group has "
+                                  "none"}[g['group']]
+    text += describe_eco_fix(o)
     if 'speed' in o:
         text += f", produced at x{speed['rate']} speed"
     if 'supply' in o:
@@ -304,6 +333,8 @@ def render_produce_nothing(o):
         text += f" and mines {o['base_mines']} per turn"
     if o['base_raw_capacity'] and o['base_raw'] >= o['base_raw_capacity']:
         text += ', storage is full, so the raw materials mined while nothing is built are lost'
+    if o.get('eco_limit_keeps_raw'):
+        text += ', it keeps the raw materials the next Eco-sphere needs'
     return text
 
 
@@ -358,7 +389,16 @@ RENDERERS = {
     'charge': render_charge,
     'set_defend': render_set_defend,
     'set_scouts': render_set_scouts,
-    'keep_plan': lambda o: f"keep the plan: Defend group of {o['defend']}, Scout group of {o['scouts']}",
+    'keep_plan': lambda o: f"keep the plan: Defend group of {o['defend']}, Scout group of {o['scouts']}"
+                           + (f", Raid group of {o['raid']}" if 'raid' in o else ''),
+    'set_raid': lambda o: f"Raid group of {o['size']} instead of {o['was']}: combat units beyond the Defend group go "
+                          "together for the enemy's Eco-spheres, mines and builders where no defenses cover them",
+    'pull_back': lambda o: f"pull back to your Repair Unit at {cell(o['repairer']) if isinstance(o['repairer'], dict) else o['repairer']}, "
+                           f"{o['distance']} cells away, to be repaired: you have {o['hits']} of {o['max_hits']} hits, "
+                           f"danger there {o['danger']}",
+    'pull_back_base': lambda o: f"pull back into your base at {cell(o['to'])}, {o['distance']} cells away, behind its "
+                                f"defenses: you have {o['hits']} of {o['max_hits']} hits and no Repair Unit, danger "
+                                f"there {o['danger']}",
     'survey_base': render_survey_base,
     'search_enemy': render_search_enemy,
     'picket': render_picket,
