@@ -303,6 +303,9 @@ def render_produce(o):
                  'defend_repair': ", the Defend group's support: it repairs damaged units, the group has none",
                  'defend_supply': ", the Defend group's support: it reloads units low on ammunition, the group has "
                                   "none"}[g['group']]
+        if g.get('surplus_places'):
+            n = g['surplus_places']
+            text += f", {n} place{'' if n == 1 else 's'} more while raw materials pile up"
     text += describe_eco_fix(o)
     if 'speed' in o:
         text += f", produced at x{speed['rate']} speed"
@@ -335,6 +338,8 @@ def render_produce_nothing(o):
         text += ', storage is full, so the raw materials mined while nothing is built are lost'
     if o.get('eco_limit_keeps_raw'):
         text += ', it keeps the raw materials the next Eco-sphere needs'
+    if 'raw_piles_up_from' in o:
+        text += f", raw materials pile up: {o['base_raw']} stored, {o['raw_piles_up_from']} three turns ago"
     return text
 
 

@@ -761,24 +761,34 @@ bool JevAi::LeavesExits(ResourceID unit_type, Point site) const {
     const auto in_site = [site, size](Point cell) {
         return cell.x >= site.x && cell.x < site.x + size && cell.y >= site.y && cell.y < site.y + size;
     };
-    // an exit counts when it is free and leads further out, not into a closed pocket
-    const auto count_exits = [this, &in_site](Point corner, int32_t width) {
+    // an exit counts when it is free and leads out into open ground, at least 8 cells, not into a closed pocket
+    // (j10-bundle10 world 9: a Habitat two cells off a Heavy Vehicle Plant closed the way out between the plant and
+    // the shore, two Assault Guns sat on its last exits and its Tank waited from turn 81 to 100)
+    const auto count_exits = [this, &in_site](Point corner, int32_t width, bool with_site = true) {
+        constexpr size_t open_ground = 8;
         int32_t exits = 0;
         const auto in_parent = [corner, width](Point cell) {
             return cell.x >= corner.x && cell.x < corner.x + width && cell.y >= corner.y && cell.y < corner.y + width;
         };
 
         for (const Point cell : JevAi_GetOutline(corner, width)) {
-            if (in_site(cell) || !JevAi_IsOpenCell(m_team, cell)) {
+            if (!JevAi_IsInsideMap(cell) || (with_site && in_site(cell)) || !JevAi_IsOpenCell(m_team, cell)) {
                 continue;
             }
 
-            for (const Point next : JevAi_GetOutline(cell, 1)) {
-                if (!in_site(next) && !in_parent(next) && JevAi_IsOpenCell(m_team, next)) {
-                    ++exits;
-                    break;
+            std::vector<Point> reached{cell};
+
+            for (size_t i = 0; i < reached.size() && reached.size() < open_ground; ++i) {
+                for (const Point next : JevAi_GetOutline(reached[i], 1)) {
+                    if (JevAi_IsInsideMap(next) && !(with_site && in_site(next)) && !in_parent(next) &&
+                        std::find(reached.begin(), reached.end(), next) == reached.end() &&
+                        JevAi_IsOpenCell(m_team, next)) {
+                        reached.push_back(next);
+                    }
                 }
             }
+
+            exits += reached.size() >= open_ground;
         }
 
         return exits;
@@ -815,10 +825,20 @@ bool JevAi::LeavesExits(ResourceID unit_type, Point site) const {
             const auto outline = JevAi_GetOutline(corner, width);
 
             // a factory keeps two exits: a unit parked on one, a refilling builder or a post, does not wall it in
-            // (j9b-bundle9b world 9: a Heavy Vehicle Plant held its Assault Gun for 37 turns)
-            if (std::any_of(outline.begin(), outline.end(), in_site) &&
-                count_exits(corner, width) < (is_factory ? 2 : 1)) {
-                return false;
+            // (j9b-bundle9b world 9: a Heavy Vehicle Plant held its Assault Gun for 37 turns). A site up to 3 cells
+            // off a factory can close the ground its exits lead to.
+            const int32_t reach = is_factory ? 4 : 1;
+            const bool near = site.x + size - 1 >= corner.x - reach && site.x <= corner.x + width - 1 + reach &&
+                              site.y + size - 1 >= corner.y - reach && site.y <= corner.y + width - 1 + reach;
+
+            if (near && (is_factory || std::any_of(outline.begin(), outline.end(), in_site))) {
+                const int32_t exits = count_exits(corner, width);
+
+                // only a site that takes an exit away: a factory short of exits already does not stop all building
+                // around it
+                if (exits < (is_factory ? 2 : 1) && exits < count_exits(corner, width, false)) {
+                    return false;
+                }
             }
         }
     }
@@ -985,6 +1005,9 @@ void JevAi::RememberEnemies() {
         std::remove_if(m_sightings.begin(), m_sightings.end(),
                        [turn](const Sighting& item) { return !item.building && turn - item.turn > unit_memory_turns; }),
         m_sightings.end());
+    m_attacks.erase(std::remove_if(m_attacks.begin(), m_attacks.end(),
+                                   [turn](const Attack& item) { return turn - item.turn > 5; }),
+                    m_attacks.end());
 
     // enemy combat units in reach of the base this turn, and how many outrange a Tank
     Point center;
@@ -2372,6 +2395,14 @@ JevAi::EconomyOutlook JevAi::GetEconomyOutlook(const EconomyCounts& counts) cons
     return outlook;
 }
 
+bool JevAi::HasRawSurplus(const EconomyCounts& counts, const EconomyOutlook& outlook) const {
+    // raw materials pile up: at least 40 and more than 3 turns ago, while nothing the next Eco-sphere waits for needs
+    // them. A walled in factory piles them up too, which is a stall to clear, not a reason to build more (j10-bundle10
+    // world 9: 125 stored behind a Heavy Vehicle Plant that could not release its Tank from turn 81 to 100).
+    return counts.raw_stock >= 40 && m_raw_history.size() >= 3 && counts.raw_stock > m_raw_history.front() &&
+           outlook.now.limit != "raw" && GameManager_TurnCounter - m_exit_logged_turn > 2;
+}
+
 void JevAi::TagEconomyFix(Option& option, const EconomyOutlook& outlook) const {
     // which limits this option lifts: the next Eco-sphere's now, else the one after's in about 10 turns
     const ResourceID type = option.unit_type;
@@ -2493,8 +2524,12 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
     // and only once the economy has grown: a second mine, an Eco-sphere or a second Constructor, and power or fuel not
     // what holds the next Eco-sphere back (j9b-bundle9b: the Light Vehicle Plant before the second mine took the power
     // of the second Eco-sphere, which came on turns 50 to 100 instead of 47 to 53)
-    const bool light_plant_due = light_plant_wanted && !heavy_plant_wanted && counts.mines_standing >= 2 &&
-                                 (HasOrBuilds(GREENHSE) || CountOwnUnits(CONSTRCT) >= 2) &&
+    // or as soon as raw materials pile up, however many mines (the user, 2026-11-14; j10-bundle10 world 9: one mine,
+    // no Light Vehicle Plant, so no Scouts for the screen and no interceptors)
+    const bool light_plant_due = light_plant_wanted && !heavy_plant_wanted &&
+                                 ((counts.mines_standing >= 2 &&
+                                   (HasOrBuilds(GREENHSE) || CountOwnUnits(CONSTRCT) >= 2)) ||
+                                  m_raw_surplus) &&
                                  outlook.now.limit != "power" && outlook.now.limit != "fuel";
     // power for the next factory due
     const int32_t factory_power_planned = heavy_plant_wanted ? Cargo_GetPowerConsumptionRate(LANDPLT)
@@ -2982,11 +3017,16 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
         long_range += IsDefender(it->Get()) && JevAi_IsLongRange(m_team, (*it).GetUnitType());
     }
 
-    const int32_t long_range_size = (m_defend_size + 1) / 2;
+    // the commander's size, and up to 4 more while raw materials pile up; only the commander's places are filled
+    // without a question
+    const int32_t defend_size = m_defend_size + m_surplus_places;
+    const int32_t long_range_size = (defend_size + 1) / 2;
     const int32_t long_range_open = long_range_size - long_range - CountInProduction(false, false, false, false, true);
-    const int32_t front_open =
-        (m_defend_size - long_range_size) - (combat - long_range) - (CountInProduction(true, false, false) -
-                                                                     CountInProduction(false, false, false, false, true));
+    const int32_t front_in_production =
+        CountInProduction(true, false, false) - CountInProduction(false, false, false, false, true);
+    const int32_t front_open = (defend_size - long_range_size) - (combat - long_range) - front_in_production;
+    const int32_t front_open_commanded =
+        (m_defend_size - (m_defend_size + 1) / 2) - (combat - long_range) - front_in_production;
     // one Mobile Anti Aircraft per Defend group of up to 7, two for a larger one
     const int32_t anti_air_size = m_enemy_air_seen ? 1 + m_defend_size / 8 : 0;
     const int32_t anti_air_open = anti_air_size - anti_air - CountInProduction(false, true, false);
@@ -2994,7 +3034,7 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
     const int32_t raiders = static_cast<int32_t>(m_raiders.size());
     const int32_t raid_open =
         m_raid_size - raiders -
-        std::max(0, CountInProduction(true, false, false) - std::max(0, m_defend_size - combat));
+        std::max(0, CountInProduction(true, false, false) - std::max(0, defend_size - combat));
     const int32_t scouts = CountOwnUnits(SCOUT);
     const int32_t interceptor_size = m_enemy_seen ? JevAi_Interceptors : 0;
     const int32_t interceptors = static_cast<int32_t>(m_interceptors.size());
@@ -3030,13 +3070,19 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
             place = ", fills a " + std::string(is_long_range ? "long range" : "front line") +
                     " place in the Defend group, which has " +
                     std::to_string(is_long_range ? long_range : combat - long_range) + " of " +
-                    std::to_string(is_long_range ? long_range_size : m_defend_size - long_range_size);
+                    std::to_string(is_long_range ? long_range_size : defend_size - long_range_size);
             place_data = {{"group", is_long_range ? "defend_long_range" : "defend_front"},
                           {"has", is_long_range ? long_range : combat - long_range},
-                          {"size", is_long_range ? long_range_size : m_defend_size - long_range_size}};
+                          {"size", is_long_range ? long_range_size : defend_size - long_range_size}};
+
+            if (m_surplus_places > 0) {
+                place += ", " + std::to_string(m_surplus_places) +
+                         (m_surplus_places == 1 ? " place" : " places") + " more while raw materials pile up";
+                place_data["surplus_places"] = m_surplus_places;
+            }
 
             // a Tank for an open front line place (j8-bundle8: chosen 66 times of 76)
-            if (unit_type == TANK && !is_long_range) {
+            if (unit_type == TANK && !is_long_range && front_open_commanded > 0) {
                 script = "the Defend group has an open front line place";
             }
             }
@@ -3230,12 +3276,41 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
         m_options.back().facts += ", it keeps the raw materials the next Eco-sphere needs";
         m_options.back().data["eco_limit_keeps_raw"] = true;
     }
+
+    if (m_raw_surplus) {
+        m_options.back().facts += ", raw materials pile up: " + std::to_string(materials.raw) + " stored, " +
+                                  std::to_string(m_raw_history.empty() ? 0 : m_raw_history.front()) +
+                                  " three turns ago";
+        m_options.back().data["raw_piles_up_from"] = m_raw_history.empty() ? 0 : m_raw_history.front();
+    }
 }
 
 bool JevAi::IsScoutDeathZone(Point cell) const {
-    return std::count_if(m_unexplained_scout_losses.begin(), m_unexplained_scout_losses.end(), [cell](Point loss) {
-               return JevAi_GetDistance(loss, cell) <= JevAi_ScoutDeathZoneRadius;
+    const int32_t turn = GameManager_TurnCounter;
+
+    return std::count_if(m_unexplained_scout_losses.begin(), m_unexplained_scout_losses.end(),
+                         [cell](Point loss) { return JevAi_GetDistance(loss, cell) <= JevAi_ScoutDeathZoneRadius; }) >=
+               JevAi_ScoutDeathZoneLosses ||
+           std::count_if(m_scout_losses.begin(), m_scout_losses.end(), [cell, turn](const auto& loss) {
+               return turn - loss.second <= 15 && JevAi_GetDistance(loss.first, cell) <= JevAi_ScoutDeathZoneRadius;
            }) >= JevAi_ScoutDeathZoneLosses;
+}
+
+bool JevAi::IsScoutRouteUnsafe(Point from, Point to) const {
+    const int32_t length = std::max(1, JevAi_GetDistance(from, to));
+    const int32_t turn = GameManager_TurnCounter;
+
+    for (int32_t step = 0; step <= length; step += 2) {
+        const Point cell(from.x + (to.x - from.x) * step / length, from.y + (to.y - from.y) * step / length);
+
+        if (IsScoutDeathZone(cell) || std::any_of(m_attacks.begin(), m_attacks.end(), [&](const Attack& attack) {
+                return turn - attack.turn <= 5 && JevAi_GetDistance(attack.attacker, cell) <= attack.range + 1;
+            })) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void JevAi::AddScoutOptions(UnitInfo* scout) {
@@ -3265,7 +3340,8 @@ void JevAi::AddScoutOptions(UnitInfo* scout) {
 
                 const int32_t score = JevAi_GetDistance(base, cell) - JevAi_GetDistance(position, cell) / 2;
 
-                if (score > best_score) {
+                // the route checked only for the better candidates: it costs a walk along the line
+                if (score > best_score && !IsScoutRouteUnsafe(position, cell)) {
                     best = cell;
                     best_score = score;
                 }
@@ -3421,7 +3497,7 @@ bool JevAi::GetThreatAnchor(Point& anchor, Point& origin, bool& enemy_known) con
     return true;
 }
 
-bool JevAi::FindPost(UnitInfo* unit, Point anchor, Point& post) const {
+bool JevAi::FindPost(UnitInfo* unit, Point anchor, Point& post, bool chase) const {
     // the free cell nearest the anchor that the unit can reach, apart from the other posts; needs ComputeReach(unit)
     int64_t best = INT64_MAX;
 
@@ -3436,6 +3512,12 @@ bool JevAi::FindPost(UnitInfo* unit, Point anchor, Point& post) const {
             }
 
             if (unit->GetUnitType() == SCOUT && IsScoutDeathZone(cell)) {
+                continue;
+            }
+
+            // a post out of reach of enemies that hit the team on the last turns and outrange the unit (j10-bundle10
+            // world 9: a Tank and an Assault Gun went back to posts a Missile Crawler 9 cells away covered)
+            if (!chase && InAttackerReach(unit, cell)) {
                 continue;
             }
 
@@ -3483,6 +3565,29 @@ int32_t JevAi::ScriptDefender(UnitInfo* unit) {
     Point origin;
     bool enemy_known;
 
+    // a raid on the base, the builders or the group's posts: the nearest units answer it, Scouts or not (j10-bundle10
+    // world 9: only Scouts chased raiders, the base had none, enemy Scouts and a Missile Crawler went unanswered)
+    // the group answers raids inside the base, and shelling from up to 15 cells out by enemies that outrange it; fast
+    // raiders further out and builders far away are the interceptors' (mock m-b11b-w9: Tanks chased enemy Scouts,
+    // twice as fast, 10 cells beyond the base for 4 turns)
+    Point raider;
+    Point center;
+    int32_t extent;
+
+    if (FindRaider(unit, raider) && GetBaseCenter(center, extent)) {
+        const int32_t own_range = unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE);
+        const bool outranges =
+            std::any_of(m_sightings.begin(), m_sightings.end(),
+                        [&](const Sighting& item) { return item.at == raider && item.range > own_range; }) ||
+            std::any_of(m_attacks.begin(), m_attacks.end(),
+                        [&](const Attack& item) { return item.attacker == raider && item.range > own_range; });
+
+        if (JevAi_GetDistance(center, raider) <= extent + (outranges ? 15 : 8) && IsRaidResponder(unit, raider) &&
+            ChaseRaider(unit, raider, "the Defend group") > 0) {
+            return 1;
+        }
+    }
+
     if (!GetThreatAnchor(anchor, origin, enemy_known)) {
         return 0;
     }
@@ -3502,11 +3607,17 @@ int32_t JevAi::ScriptToPost(UnitInfo* unit, Point anchor, const char* role) {
 
     // a post stays while the axis stays, the unit can still get there and no factory stood up next to it since
     // (j9b-bundle9b world 9: a Scanner's post became a Heavy Vehicle Plant's exit)
+    Point center;
+    int32_t extent;
+
     if (item != m_posts.end() && JevAi_GetDistance(item->second, anchor) <= 5 &&
-        (item->second == position || GetReachCost(item->second) >= 0) && !IsFactoryExit(item->second)) {
+        (item->second == position || GetReachCost(item->second) >= 0) && !IsFactoryExit(item->second) &&
+        !InAttackerReach(unit, item->second)) {
         post = item->second;
 
-    } else if (FindPost(unit, anchor, post)) {
+    } else if (FindPost(unit, anchor, post) ||
+               // with the way in under fire, a post back in the base
+               (GetBaseCenter(center, extent) && FindPost(unit, center, post))) {
         if (item != m_posts.end()) {
             item->second = post;
 
@@ -4291,7 +4402,7 @@ bool JevAi::IsPostStale(UnitInfo* unit) const {
 
     return item != m_posts.end() && (IsDefender(unit) || IsRaider(unit) || HasScoutRole(unit)) &&
            !IsInterceptor(unit) && GetPostAnchor(unit, anchor) &&
-           JevAi_GetDistance(item->second, anchor) > 5;
+           (JevAi_GetDistance(item->second, anchor) > 5 || (IsDefender(unit) && InAttackerReach(unit, item->second)));
 }
 
 bool JevAi::FindRaider(UnitInfo* unit, Point& at) const {
@@ -4326,6 +4437,27 @@ bool JevAi::FindRaider(UnitInfo* unit, Point& at) const {
         }
     }
 
+    // where unseen enemies fired from at the base, the builders or the Defend group
+    for (const Attack& attack : m_attacks) {
+        if (attack.building || GameManager_TurnCounter - attack.turn > 1 ||
+            (unit->GetUnitType() == SCOUT && IsScoutDeathZone(attack.attacker))) {
+            continue;
+        }
+
+        const int32_t to_builder = GetDistanceToOwnBuilder(attack.target);
+
+        if (JevAi_GetDistance(center, attack.target) > extent + 12 && (to_builder < 0 || to_builder > 6)) {
+            continue;
+        }
+
+        const int32_t distance = JevAi_GetDistance(position, attack.attacker);
+
+        if (best < 0 || distance < best) {
+            best = distance;
+            at = attack.attacker;
+        }
+    }
+
     return best >= 0;
 }
 
@@ -4341,30 +4473,8 @@ int32_t JevAi::ScriptInterceptor(UnitInfo* unit) {
 
     Point raider;
 
-    if (FindRaider(unit, raider) && unit->speed > 0) {
-        Point cell;
-
-        ComputeReach(unit);
-
-        if (FindPost(unit, raider, cell) && JevAi_GetDistance(position, cell) > 1) {
-            SDL_Log("Jev %s: %s of the Defend group chases the enemy seen at %s.", GetTeamName(),
-                    JevAi_GetUnitName(unit).c_str(), JevAi_FormatPoint(raider).c_str());
-
-            m_unit = unit;
-            m_scripted = true;
-            m_last_action = Action::MOVE;
-            m_move_start = position;
-            unit->move_to_grid_x = cell.x;
-            unit->move_to_grid_y = cell.y;
-
-            UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
-
-            ++m_turn_moves;
-            m_wait_start = SDL_GetTicks();
-            m_state = State::WAIT_FOR_UNIT;
-
-            return 1;
-        }
+    if (FindRaider(unit, raider) && ChaseRaider(unit, raider, "the Defend group") > 0) {
+        return 1;
     }
 
     Point center;
@@ -4407,6 +4517,120 @@ void JevAi::ApplyScripted(const Option& option, const char* reason) {
     SDL_Log("Jev %s: %s, no question: %s.", GetTeamName(), reason, option.facts.c_str());
 
     Apply(json{{"id", m_request_id}, {"choice", option.key}, {"model", "script"}, {"confidence", 1.0}}.dump());
+}
+
+void JevAi::UnitAttacked(UnitInfo* target, UnitInfo* attacker) {
+    // only recorded: hits come on the enemy's turn. Where the attacker fired from answers raids and shelling the team
+    // does not see (j10-bundle10 world 9: a Missile Crawler 9 cells out destroyed a Tank, an Assault Gun and an
+    // Eco-sphere unseen; enemy Scouts shot at Constructors and an Eco-sphere for 10 turns, nobody answered). Aircraft
+    // are air defense's business: ground units do not chase them.
+    if (!target || !attacker || attacker->team == m_team || attacker->team == PLAYER_TEAM_ALIEN ||
+        (attacker->flags & MOBILE_AIR_UNIT)) {
+        return;
+    }
+
+    m_attacks.push_back({Point(attacker->grid_x, attacker->grid_y), Point(target->grid_x, target->grid_y),
+                         GameManager_TurnCounter, attacker->GetBaseValues()->GetAttribute(ATTRIB_RANGE),
+                         attacker->GetUnitType(), (attacker->flags & STATIONARY) != 0});
+
+    if (m_attacks.size() > 64) {
+        m_attacks.erase(m_attacks.begin());
+    }
+}
+
+bool JevAi::InAttackerReach(UnitInfo* unit, Point cell) const {
+    const int32_t own_range = unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE);
+
+    return std::any_of(m_attacks.begin(), m_attacks.end(), [&](const Attack& attack) {
+        return GameManager_TurnCounter - attack.turn <= 2 && attack.range > own_range &&
+               JevAi_GetDistance(attack.attacker, cell) <= attack.range + 1;
+    });
+}
+
+bool JevAi::IsRaidResponder(UnitInfo* unit, Point raider) const {
+    // the Defend group's units nearest the raid answer it: one more than the armed enemies known there, up to 3, and
+    // none when the group has fewer such units than there are enemies (a charge is for a fight the group can win: the
+    // user, 2026-11-13). Long range units and air defense hold their posts.
+    if (JevAi_IsLongRange(m_team, unit->GetUnitType()) || unit->GetUnitType() == SP_FLAK) {
+        return false;
+    }
+
+    const int32_t turn = GameManager_TurnCounter;
+    std::vector<Point> enemies;
+
+    for (const Sighting& sighting : m_sightings) {
+        if (!sighting.building && sighting.range > 0 && turn - sighting.turn <= 1 &&
+            JevAi_GetDistance(sighting.at, raider) <= 6 &&
+            std::find(enemies.begin(), enemies.end(), sighting.at) == enemies.end()) {
+            enemies.push_back(sighting.at);
+        }
+    }
+
+    for (const Attack& attack : m_attacks) {
+        if (!attack.building && turn - attack.turn <= 1 && JevAi_GetDistance(attack.attacker, raider) <= 6 &&
+            std::find(enemies.begin(), enemies.end(), attack.attacker) == enemies.end()) {
+            enemies.push_back(attack.attacker);
+        }
+    }
+
+    const int32_t known = std::max<int32_t>(1, enemies.size());
+    const int32_t responders = std::min(3, known + 1);
+    std::vector<std::pair<int32_t, uint32_t>> candidates;
+
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+         it != it_end; ++it) {
+        if (IsDefender(it->Get()) && !JevAi_IsLongRange(m_team, (*it).GetUnitType()) &&
+            (*it).GetUnitType() != SP_FLAK) {
+            candidates.push_back({JevAi_GetDistance(Point((*it).grid_x, (*it).grid_y), raider), (*it).GetId()});
+        }
+    }
+
+    if (static_cast<int32_t>(candidates.size()) < known) {
+        return false;
+    }
+
+    std::sort(candidates.begin(), candidates.end());
+
+    for (int32_t i = 0; i < responders && i < static_cast<int32_t>(candidates.size()); ++i) {
+        if (candidates[i].second == unit->GetId()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+int32_t JevAi::ChaseRaider(UnitInfo* unit, Point raider, const char* role) {
+    const Point position(unit->grid_x, unit->grid_y);
+    Point cell;
+
+    if (unit->speed == 0) {
+        return 0;
+    }
+
+    ComputeReach(unit);
+
+    if (!FindPost(unit, raider, cell, true) || JevAi_GetDistance(position, cell) <= 1) {
+        return 0;
+    }
+
+    SDL_Log("Jev %s: %s of %s chases the enemy at %s.", GetTeamName(), JevAi_GetUnitName(unit).c_str(), role,
+            JevAi_FormatPoint(raider).c_str());
+
+    m_unit = unit;
+    m_scripted = true;
+    m_last_action = Action::MOVE;
+    m_move_start = position;
+    unit->move_to_grid_x = cell.x;
+    unit->move_to_grid_y = cell.y;
+
+    UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
+
+    ++m_turn_moves;
+    m_wait_start = SDL_GetTicks();
+    m_state = State::WAIT_FOR_UNIT;
+
+    return 1;
 }
 
 void JevAi::UnitSpotted(UnitInfo* unit) {
@@ -4793,7 +5017,8 @@ void JevAi::CheckCommandTriggers() {
     } else if (m_defenders_at_command >= 2 && defenders * 2 <= m_defenders_at_command) {
         trigger = "the Defend group lost half of its units";
 
-    } else if (defenders >= m_defend_size && capacity.raw > 0 && stock.raw * 5 >= capacity.raw * 4 &&
+    } else if (defenders >= m_defend_size &&
+               ((capacity.raw > 0 && stock.raw * 5 >= capacity.raw * 4) || m_raw_surplus) &&
                turn - m_last_command_turn >= 3) {
         trigger = "the Defend group is full and raw materials pile up in the base";
     }
@@ -5898,9 +6123,14 @@ void JevAi::BeginTurn() {
         m_lost_by_type.clear();
         m_given_up_sites.clear();
         m_unexplained_scout_losses.clear();
+        m_scout_losses.clear();
         m_lost.clear();
         m_sites.clear();
         m_sightings.clear();
+        m_attacks.clear();
+        m_raw_history.clear();
+        m_surplus_places = 0;
+        m_raw_surplus = false;
         m_threats.clear();
         m_idle_factories.clear();
         m_idle_builders.clear();
@@ -5974,6 +6204,33 @@ void JevAi::BeginTurn() {
                 "by %s (%s).",
                 GetTeamName(), outlook.now.limit.c_str(), outlook.now.why.c_str(), also.c_str(),
                 outlook.later.limit.c_str(), outlook.later.why.c_str());
+
+        // raw materials piling up are the signal to build more (the user, 2026-11-14): the Defend group takes up to 4
+        // more units while they do, and gives the places up again once the stock runs low
+        const EconomyCounts counts = CountEconomy();
+
+        m_raw_surplus = HasRawSurplus(counts, outlook);
+
+        if (m_raw_surplus && m_surplus_places < 4) {
+            ++m_surplus_places;
+
+            SDL_Log("Jev %s: raw materials pile up (%d stored, %d three turns ago): the Defend group takes %d more "
+                    "unit%s.",
+                    GetTeamName(), counts.raw_stock, m_raw_history.empty() ? 0 : m_raw_history.front(),
+                    m_surplus_places, m_surplus_places == 1 ? "" : "s");
+
+        } else if (!m_raw_surplus && counts.raw_stock < 20 && m_surplus_places > 0) {
+            --m_surplus_places;
+
+            SDL_Log("Jev %s: raw materials run low (%d stored): the Defend group takes %d more unit%s.",
+                    GetTeamName(), counts.raw_stock, m_surplus_places, m_surplus_places == 1 ? "" : "s");
+        }
+
+        m_raw_history.push_back(counts.raw_stock);
+
+        if (m_raw_history.size() > 3) {
+            m_raw_history.erase(m_raw_history.begin());
+        }
     }
 
     RememberEnemies();
@@ -6437,7 +6694,7 @@ bool JevAi::CheckEndTurn() {
                             unit->GetOrder() == ORDER_SENTRY &&
                             GetDanger(&*unit, Point(unit->grid_x, unit->grid_y), &nearest_enemy) == 0 &&
                             (nearest_enemy < 0 || nearest_enemy > unit->GetBaseValues()->GetAttribute(ATTRIB_SCAN)) &&
-                            !(IsInterceptor(&*unit) && FindRaider(&*unit, raider)) &&
+                            !((IsInterceptor(&*unit) || IsDefender(&*unit)) && FindRaider(&*unit, raider)) &&
                             !((IsRaider(&*unit) || unit->GetId() == m_raid_spotter) && m_raid_launched) &&
                             !IsPostStale(&*unit);
 
@@ -6725,6 +6982,9 @@ void JevAi::RemoveUnit(UnitInfo* unit) {
         // a Scout lost where no visible enemy and no known defense reaches: something unseen kills there
         if (unit->GetUnitType() == SCOUT) {
             const Point at(unit->grid_x, unit->grid_y);
+
+            m_scout_losses.push_back({at, GameManager_TurnCounter});
+
             bool known = std::any_of(m_sightings.begin(), m_sightings.end(), [at](const Sighting& sighting) {
                 return sighting.building && sighting.range > 0 && JevAi_GetDistance(sighting.at, at) <= sighting.range + 1;
             });

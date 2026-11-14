@@ -1568,6 +1568,10 @@ void UnitInfo::AttackUnit(UnitInfo* enemy, int32_t attack_potential, int32_t dir
             Ai_UnitSpotted(enemy, team);
         }
 
+        if (AiController* controller = AiController_Get(team)) {
+            controller->UnitAttacked(this, enemy);
+        }
+
         if (attack_damage > hits) {
             attack_damage = hits;
         }

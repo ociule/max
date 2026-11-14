@@ -3,6 +3,43 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-14: bundle11 (raid response, unseen attackers, factory pockets, raw surplus builds more)
+
+j11-bundle11 (exe bundle11): rank 1 in 8 of 8 (j10: 8), points 1120 (j10: 1225; world 3 69 and 102 against 146 and
+119, fuel limited the second Eco-sphere from turn 46 to 79), worth 5575 (j10: 4943), 119 units at turn 99 (j10:
+86), Jev lost 84 and destroyed 67 (j10: 74 and 49), $0.059 (j10: $0.048), 873 questions. World 9: lost 14 and 9
+(j10: 21 and 20), destroyed 15 and 10 (j10: 5 and 5), worth 610 and 785 (j10: 470 and 309), Light Vehicle Plant on
+turn 22 (j10: none in one game). No walled in factory, no 30 second turn, no assertion in 8 games.
+
+Why (j10-bundle10, both world 9 games): enemy Scouts shot at Constructors, a Mining Station (19 hits) and an
+Eco-sphere for 10 turns, and a Missile Crawler 9 cells out destroyed a Tank, an Assault Gun and an Eco-sphere, while
+Jev's units stayed at their posts; only Scouts chased raiders and with one mine there was no Light Vehicle Plant. A
+Habitat two cells off the Heavy Vehicle Plant closed its way out to the shore side, two Assault Guns sat on its last
+exits from turn 77 and its Tank waited from 81 to 100; raw materials rose to 125. Classic ends 100 turns with 17 to 39
+units to Jev's 4 to 14, worth twice Jev's: Jev ranks first on Eco-sphere points only.
+
+- Hits reach the controller (`AiController::UnitAttacked`, called from `UnitInfo::AttackUnit`): Jev records where
+  enemy ground units fired from, seen or not (aircraft excluded), for 5 turns.
+- Raids: the Defend group's nearest units answer an enemy seen or firing near the base, the builders or the group's
+  posts, Scouts or not: one more than the armed enemies known there, up to 3, none when the group has fewer units
+  than those enemies; long range units and air defense hold. Interceptors also chase unseen attackers.
+  The group answers raids inside the base (its edge plus 8 cells) and shelling by enemies that outrange the unit
+  from up to 15 cells out; fast raiders further out are the Scout interceptors' (mock m-b11b-w9: Tanks chased enemy
+  Scouts 10 cells beyond the base for 4 turns).
+- Posts keep out of reach of enemies that hit the team on the last 2 turns and outrange the unit; with the way in
+  under fire, a post back in the base.
+- Scouts searching for the enemy base skip targets whose straight way crosses a death zone or the reach of an enemy
+  that fired on the last 5 turns; three Scouts lost in one area within 15 turns make a death zone whatever killed
+  them (mock m-b11-w0: a Missile Crawler off the search route killed a Scout on turns 57, 60 and 63; 15 Scouts lost,
+  7 after the fix).
+- Factory exits must lead out into open ground (8 cells), and a site up to 3 cells off a factory is checked too; only
+  a site that takes an exit away is refused.
+- Raw surplus (the user, 2026-11-14: raw materials piling up is the signal to build more, however many mines): 40 or
+  more stored and more than 3 turns ago, raw not what the next Eco-sphere waits for, no factory walled in. Then the
+  Light Vehicle Plant is due whatever the mines, the Defend group takes up to 4 more units (offered with "N places
+  more while raw materials pile up", not scripted; released one a turn below 20 stored), the commander is asked, and
+  "produce nothing" says how the stock grew.
+
 ## 2026-11-14: bundle10 (economy outlook, Power Stations, factory exits, Eco-spheres before factories)
 
 j10-bundle10 (exe bundle10): rank 1 in 8 of 8 games (j8: 7, j9b: 7), points 1225 (j8: 388, j9b: 384), $0.048 (j8:

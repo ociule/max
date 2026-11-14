@@ -242,6 +242,23 @@ class JevAi final : public NoneAi {
     std::vector<uint32_t> m_turn_cleared_units;
     Action m_last_action{Action::STAY};
     int32_t m_units_lost{0};
+    /// A hit on an own unit or building by an enemy ground unit, seen or not: where the attacker fired from.
+    struct Attack {
+        Point attacker;
+        Point target;
+        int32_t turn;
+        int32_t range;
+        ResourceID unit_type;
+        bool building;
+    };
+    /// Hits of the last turns: the attackers' positions answer raids and shelling the team does not see.
+    std::vector<Attack> m_attacks;
+    /// Raw materials stored at the start of the last turns, oldest first.
+    std::vector<int32_t> m_raw_history;
+    /// Defend group places beyond the commander's size while raw materials pile up (the user, 2026-11-14: raw
+    /// materials piling up is the signal to build more); they go again as the stock runs low.
+    int32_t m_surplus_places{0};
+    bool m_raw_surplus{false};
     /// Mobile units lost this game by type: replacements of units that keep dying stop being scripted or offered.
     std::map<ResourceID, int32_t> m_lost_by_type;
     /// The turn the cells around a walled in factory were last logged: once a turn is enough to see why.
@@ -253,6 +270,13 @@ class JevAi final : public NoneAi {
     /// Where Scouts were lost with no visible enemy and no known defense in reach: three within a few cells make an
     /// area Scouts avoid (the user, 2026-11-13).
     std::vector<Point> m_unexplained_scout_losses;
+    /// Every Scout lost and the turn: three in one area within 15 turns make it a death zone for a while, whatever
+    /// killed them (mock m-b11-w0: a Missile Crawler 8 cells off the search route killed a Scout there on turns 57, 60
+    /// and 63).
+    std::vector<std::pair<Point, int32_t>> m_scout_losses;
+    /// The straight way from one cell to another crosses a death zone or the reach of an enemy that fired on the last
+    /// turns.
+    bool IsScoutRouteUnsafe(Point from, Point to) const;
     int32_t m_explored_cells{0};
     /// Turns the base started with full raw material storage, and the raw materials mined on them, which are lost.
     int32_t m_raw_full_turns{0};
@@ -316,7 +340,9 @@ class JevAi final : public NoneAi {
     int32_t CountInProduction(bool combat, bool anti_air, bool scout, bool surveyor = false,
                               bool long_range = false) const;
     bool GetThreatAnchor(Point& anchor, Point& origin, bool& enemy_known) const;
-    bool FindPost(UnitInfo* unit, Point anchor, Point& post) const;
+    /// A free cell near the anchor for the unit's post; a chase goes for the enemy, a post keeps out of an attacker's
+    /// reach.
+    bool FindPost(UnitInfo* unit, Point anchor, Point& post, bool chase = false) const;
     bool IsDefender(UnitInfo* unit) const;
     int32_t ScriptDefender(UnitInfo* unit);
     int32_t ScriptToPost(UnitInfo* unit, Point anchor, const char* role);
@@ -332,6 +358,15 @@ class JevAi final : public NoneAi {
     bool IsInterceptor(UnitInfo* unit) const;
     void AssignInterceptors();
     bool FindRaider(UnitInfo* unit, Point& at) const;
+    /// The Defend group's units nearest an enemy raid answer it, Scouts or not; how many depends on the enemies there.
+    bool IsRaidResponder(UnitInfo* unit, Point raider) const;
+    /// Moves the unit toward an enemy near the base; 1 when it moves.
+    int32_t ChaseRaider(UnitInfo* unit, Point raider, const char* role);
+    /// The cell is in reach of an enemy that hit the team on the last turns and outranges the unit.
+    bool InAttackerReach(UnitInfo* unit, Point cell) const;
+    /// Raw materials pile up: more stored than 3 turns ago, at least 40, nothing that holds the next Eco-sphere back
+    /// needs them, no factory is walled in.
+    bool HasRawSurplus(const EconomyCounts& counts, const EconomyOutlook& outlook) const;
     int32_t ScriptInterceptor(UnitInfo* unit);
     /// A Scout with a role in a task group: an interceptor or a spotter.
     bool HasScoutRole(UnitInfo* unit) const;
@@ -359,6 +394,7 @@ public:
     void SetInfoMapPoint(Point point) override;
     void RemoveUnit(UnitInfo* unit) override;
     void UnitSpotted(UnitInfo* unit) override;
+    void UnitAttacked(UnitInfo* target, UnitInfo* attacker) override;
     int32_t GetExploredCells() const override { return m_explored_cells; }
 };
 

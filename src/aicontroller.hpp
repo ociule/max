@@ -64,6 +64,8 @@ public:
     /// A unit of another team left this team's sight.
     virtual void UnitHidden(UnitInfo* unit) = 0;
     virtual void RemoveUnit(UnitInfo* unit) = 0;
+    /// A unit of this team was hit by another team's unit, on any team's turn. For bookkeeping only: no orders here.
+    virtual void UnitAttacked(UnitInfo* /*target*/, UnitInfo* /*attacker*/) {}
 
     virtual void FileSave(SmartFileWriter& file) = 0;
     virtual void FileLoad(SmartFileReader& file) = 0;
