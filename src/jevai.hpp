@@ -344,6 +344,29 @@ class JevAi final : public NoneAi {
     std::vector<std::pair<Point, int32_t>> m_threat_hits;
     std::vector<std::pair<double, double>> GetThreatAxes(Point center, int32_t extent) const;
     std::vector<Point> GetOwnBuildingSites(ResourceID unit_type) const;
+    /// The Defend group's charge (DEFENSE-LOOP-PLAN slice 3, agreed with the user 2026-11-15): one decision for the
+    /// group, the members' moves and focused fire by script, committed until the target falls or the charge fails.
+    struct GroupCharge {
+        bool active{false};
+        uint32_t target_id{0};
+        Point at;
+        int32_t target_range{0};
+        int32_t start_turn{0};
+        int32_t last_seen{0};
+        bool launched{false};
+        bool last_resort{false};
+        std::vector<uint32_t> members;
+        size_t members_at_start{0};
+    };
+    GroupCharge m_charge;
+    void UpdateGroupCharge();
+    bool IsChargeMember(UnitInfo* unit) const;
+    bool InKnownBuildingReach(Point cell, Point except) const;
+    bool ScriptCharger();
+    UnitInfo* FindTeamUnit(uint32_t id, bool own) const;
+    bool EstimateCharge(UnitInfo* lead, UnitInfo* target, Fight& fight, int32_t& turns);
+    std::vector<Point> GetExposedLinks() const;
+    int32_t m_eco_pacing_logged{-1};
     bool InLongRangeReach(Point cell) const;
     int32_t GetLongRangeDefenseTarget() const;
     bool IsLongRangeDefenseWanted() const;

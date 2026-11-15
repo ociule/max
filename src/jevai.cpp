@@ -24,6 +24,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <numeric>
 #include <set>
 #include <tuple>
 #include <climits>
@@ -1268,7 +1269,13 @@ std::vector<Point> JevAi::GetLinkCells(UnitInfo* builder) const {
         for (const Point& cell : link.connectors) {
             const int32_t distance = JevAi_GetDistance(cell, Point(builder->grid_x, builder->grid_y));
 
-            if (JevAi_IsSiteFree(m_team, CNCT_4W, cell) && !IsGivenUpSite(cell) && distance < nearest) {
+            // not a cell another builder walks to: two Engineers sent to one connector, the second gives it up
+            // (j18-b16 world 0: 7 connector sites given up on turns 81-87 on the line to the raw 16 mine)
+            const bool taken = std::any_of(m_sites.begin(), m_sites.end(), [&cell, builder](const Site& site) {
+                return site.site == cell && site.unit_id != builder->GetId();
+            });
+
+            if (JevAi_IsSiteFree(m_team, CNCT_4W, cell) && !IsGivenUpSite(cell) && !taken && distance < nearest) {
                 next = &cell;
                 nearest = distance;
             }
@@ -1459,6 +1466,41 @@ std::vector<Point> JevAi::GetOwnBuildingSites(ResourceID unit_type) const {
     return sites;
 }
 
+std::vector<Point> JevAi::GetExposedLinks() const {
+    // connectors out in the field, the lines to far mines: no building of the base but mines, defenses and other
+    // connectors within 4 cells. Once planes are seen each needs an air defense over it (j18-b16 world 0: the line of
+    // 14 connectors to a raw 16 mine was cut by Ground Attack Planes on turns 94 and 97, the mine ran from turn 105)
+    std::vector<Point> buildings;
+    std::vector<Point> links;
+
+    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+         ++it) {
+        if ((*it).team != m_team || (*it).hits == 0) {
+            continue;
+        }
+
+        const ResourceID type = (*it).GetUnitType();
+        const Point at((*it).grid_x, (*it).grid_y);
+
+        if (type == CNCT_4W) {
+            links.push_back(at);
+
+        } else if (type != MININGST && type != ROAD && !JevAi_IsDefense(type) && type != RADAR) {
+            buildings.push_back(at);
+        }
+    }
+
+    links.erase(std::remove_if(links.begin(), links.end(),
+                               [&buildings](Point link) {
+                                   return std::any_of(buildings.begin(), buildings.end(), [link](Point building) {
+                                       return JevAi_GetDistance(building, link) <= 4;
+                                   });
+                               }),
+                links.end());
+
+    return links;
+}
+
 int32_t JevAi::GetAirCoversNeeded(ResourceID unit_type) const {
     // once aircraft are seen: two air defenses over an Eco-sphere, the planes' first target with the power plants
     // (j15-b14-long200: Eco-spheres first or second of what Ground Attack Planes hit in all 3 games), one over every
@@ -1479,6 +1521,7 @@ int32_t JevAi::CountUncoveredAirTargets(bool eco_spheres_only) const {
     // buildings worth protecting that fewer air defenses cover than they need
     const int32_t cover = GetAirCoverDistance();
     const std::vector<Point> turrets = GetAntiAirTurretSites();
+    const std::vector<Point> exposed = (m_enemy_air_seen && !eco_spheres_only) ? GetExposedLinks() : std::vector<Point>();
     int32_t count = 0;
 
     for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
@@ -1487,7 +1530,11 @@ int32_t JevAi::CountUncoveredAirTargets(bool eco_spheres_only) const {
             continue;
         }
 
-        const int32_t needed = GetAirCoversNeeded((*it).GetUnitType());
+        const Point here((*it).grid_x, (*it).grid_y);
+        const int32_t needed =
+            ((*it).GetUnitType() == CNCT_4W && std::find(exposed.begin(), exposed.end(), here) != exposed.end())
+                ? 1
+                : GetAirCoversNeeded((*it).GetUnitType());
 
         if (needed == 0) {
             continue;
@@ -1522,7 +1569,10 @@ bool JevAi::IsEarlyAirDefense() const {
 bool JevAi::IsAirDefenseWanted() const {
     // an Anti Aircraft turret to build now
     if (m_enemy_air_seen) {
-        return CountAntiAirTurrets() < JevAi_MaxAntiAirTurrets && CountUncoveredAirTargets() > 0;
+        // up to 2 more for each line out to a far mine (the user, 2026-11-15: a chain of air defense along it)
+        const int32_t far_lines = static_cast<int32_t>(GetExposedLinks().size() + 6) / 7;
+
+        return CountAntiAirTurrets() < JevAi_MaxAntiAirTurrets + std::min(4, far_lines) && CountUncoveredAirTargets() > 0;
     }
 
     return IsEarlyAirDefense() && CountAntiAirTurrets() < JevAi_EarlyAntiAirTurrets && CountUncoveredAirTargets() > 0;
@@ -1681,6 +1731,7 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
     const int32_t minimum_spacing = is_wall ? 2 : (is_air ? 6 : 3);
     const int32_t air_cover = is_air ? GetAirCoverDistance() : 0;
     const std::vector<Point> air_turrets = is_air ? GetAntiAirTurretSites() : std::vector<Point>();
+    const std::vector<Point> exposed_links = (is_air && m_enemy_air_seen) ? GetExposedLinks() : std::vector<Point>();
     const int32_t range =
         UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], unit_type)->GetAttribute(ATTRIB_RANGE);
     const Point position(builder->grid_x, builder->grid_y);
@@ -1792,8 +1843,13 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
                 const int32_t weight = JevAi_GetProtectionWeight((*it).GetUnitType());
 
                 if (is_air) {
-                    // only the buildings fewer air defenses cover than they need: two over an Eco-sphere
-                    const int32_t needed = GetAirCoversNeeded((*it).GetUnitType());
+                    // only the buildings fewer air defenses cover than they need: two over an Eco-sphere, one over a
+                    // connector out in the field
+                    const int32_t needed =
+                        ((*it).GetUnitType() == CNCT_4W &&
+                         std::find(exposed_links.begin(), exposed_links.end(), at) != exposed_links.end())
+                            ? 1
+                            : GetAirCoversNeeded((*it).GetUnitType());
 
                     if (needed > 0 && distance <= air_cover &&
                         std::count_if(air_turrets.begin(), air_turrets.end(), [at, air_cover](Point turret) {
@@ -1806,7 +1862,11 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
                     // cannot shoot at ground units (j15-b14-long200: 48 of 58 hits on it came from Rocket
                     // Launchers, Missile Crawlers, Tanks and Scouts)
                     neighbors += distance <= 3 && !JevAi_IsDefense((*it).GetUnitType());
+                    // a Missile Launcher's reach keeps ground units off it too (DEFENSE-LOOP-PLAN slice 4)
                     gun_covered = gun_covered ||
+                                  ((*it).GetUnitType() == ANTIMSSL &&
+                                   distance <= UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], ANTIMSSL)
+                                                       ->GetAttribute(ATTRIB_RANGE) - 2) ||
                                   ((*it).GetUnitType() == GUNTURRT &&
                                    distance <= UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], GUNTURRT)
                                                    ->GetAttribute(ATTRIB_RANGE));
@@ -3432,6 +3492,34 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 power_generated - power_needed < Cargo_GetPowerConsumptionRate(GREENHSE) &&
                 !fuel_runs_another_generator) {
                 continue;
+            }
+
+            // pacing (DEFENSE-LOOP-PLAN slice 7, the user 2026-11-15): once an enemy was seen, a new Eco-sphere waits
+            // while the Defend group has open places and the base cannot pay for a unit: its points are lost with the
+            // base (j16-b15-long200 world 9: 400 points at turn 140, 52 at 160; Eco-spheres, Habitats and Power
+            // Stations took as much raw as the army)
+            // only while the enemy units seen near the base in the last 10 turns outnumber the Defend group's (jb17-120
+            // world 3: held from turn 28 because an enemy was seen on turn 9; 2 Eco-spheres at turn 100 against 5)
+            const int32_t enemies_near = std::accumulate(
+                m_threats.begin(), m_threats.end(), 0,
+                [](int32_t most, const Threat& threat) { return std::max(most, threat.near_base); });
+
+            if (unit_type == GREENHSE && HasOrBuilds(GREENHSE) && base_stock.raw < 20) {
+                int32_t anti_air = 0;
+                const int32_t combat = CountDefenders(&anti_air) - anti_air;
+                const int32_t open_places = m_defend_size + m_surplus_places - combat - CountInProduction(true, false, false);
+
+                if (open_places > 0 && enemies_near > combat) {
+                    if (GameManager_TurnCounter != m_eco_pacing_logged) {
+                        m_eco_pacing_logged = GameManager_TurnCounter;
+
+                        SDL_Log("Jev %s: a new Eco-sphere waits: the Defend group has %d open places and the base stores %d "
+                                "raw materials.",
+                                GetTeamName(), open_places, base_stock.raw);
+                    }
+
+                    continue;
+                }
             }
 
         } else if (unit_type == COMMTWR) {
@@ -6632,6 +6720,461 @@ JevAi::Fight JevAi::EstimateFight(UnitInfo* unit, UnitInfo* target, Point end, i
     return fight;
 }
 
+UnitInfo* JevAi::FindTeamUnit(uint32_t id, bool own) const {
+    // a living unit or building by id, the team's own or an enemy's
+    for (auto* list : {&UnitsManager_MobileLandSeaUnits, &UnitsManager_StationaryUnits}) {
+        for (auto it = list->Begin(), it_end = list->End(); it != it_end; ++it) {
+            if ((*it).GetId() == id && (*it).hits > 0 && (((*it).team == m_team) == own)) {
+                return it->Get();
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+bool JevAi::EstimateCharge(UnitInfo* lead, UnitInfo* target, Fight& fight, int32_t& turns) {
+    // the fight after the lead unit closes in this turn: the cell nearest the target it reaches, the turns it still
+    // needs to fire, how much of the ground there the team sees; false when it cannot get closer
+    UnitValues* values = lead->GetBaseValues();
+    const Point position(lead->grid_x, lead->grid_y);
+    const Point at(target->grid_x, target->grid_y);
+    const int32_t range = values->GetAttribute(ATTRIB_RANGE);
+    const int32_t speed = std::max(1, values->GetAttribute(ATTRIB_SPEED));
+    Point best = position;
+    int32_t best_distance = Access_GetSquaredDistance(position, at);
+
+    ComputeReach(lead);
+
+    for (int32_t x = position.x - speed; x <= position.x + speed; ++x) {
+        for (int32_t y = position.y - speed; y <= position.y + speed; ++y) {
+            const Point cell(x, y);
+            const int32_t cost = GetReachCost(cell);
+
+            if (cost <= 0 || cost > speed || IsFactoryExit(cell) ||
+                !Access_IsAccessible(lead->GetUnitType(), m_team, x, y, AccessModifier_SameClassBlocks)) {
+                continue;
+            }
+
+            const int32_t distance = Access_GetSquaredDistance(cell, at);
+
+            if (distance < best_distance) {
+                best = cell;
+                best_distance = distance;
+            }
+        }
+    }
+
+    const int32_t left = std::max(0, JevAi_GetDistance(best, at) - range);
+
+    turns = left == 0 ? 0 : (left + speed - 1) / speed;
+
+    const int32_t radius = std::max(4, target->GetBaseValues()->GetAttribute(ATTRIB_RANGE));
+    const HeatMap* vision = UnitsManager_TeamInfo[m_team].heat_map.get();
+    int32_t cells = 0;
+    int32_t seen = 0;
+
+    for (int32_t x = best.x - radius; x <= best.x + radius && vision; ++x) {
+        for (int32_t y = best.y - radius; y <= best.y + radius; ++y) {
+            if (JevAi_IsInsideMap(Point(x, y)) && JevAi_GetDistance(best, Point(x, y)) <= radius) {
+                ++cells;
+                seen += vision->GetComplete(x, y) > 0;
+            }
+        }
+    }
+
+    const double unseen = cells > 0 ? 1.0 - static_cast<double>(seen) / cells : 1.0;
+
+    fight = EstimateFight(lead, target, best, turns, unseen);
+
+    return true;
+}
+
+bool JevAi::InKnownBuildingReach(Point cell, Point except) const {
+    // within the reach of an enemy building known to fire, other than the one at `except`
+    return std::any_of(m_sightings.begin(), m_sightings.end(), [cell, except](const Sighting& sighting) {
+        return sighting.building && sighting.range > 0 && !(sighting.at == except) &&
+               JevAi_GetDistance(sighting.at, cell) <= sighting.range + 1;
+    });
+}
+
+bool JevAi::IsChargeMember(UnitInfo* unit) const {
+    return m_charge.active && unit &&
+           std::find(m_charge.members.begin(), m_charge.members.end(), unit->GetId()) != m_charge.members.end();
+}
+
+void JevAi::UpdateGroupCharge() {
+    // once a turn: keep, end or start the Defend group's charge. One decision for the group, not one per unit: units
+    // asked alone dithered between charging and moving away (j16-b15-long200 world 0, turns 124-130) and fired 52 to
+    // 169 shots a game to classic's 286 to 374. The group charges a target near the base it is estimated to destroy
+    // for more than it loses, or, as a last resort, an enemy that outranges all of it and shells the base.
+    Point center;
+    int32_t extent;
+    const int32_t turn = GameManager_TurnCounter;
+
+    if (!GetBaseCenter(center, extent)) {
+        m_charge = GroupCharge{};
+
+        return;
+    }
+
+    if (m_charge.active) {
+        UnitInfo* target = FindTeamUnit(m_charge.target_id, false);
+        std::string end;
+
+        m_charge.members.erase(std::remove_if(m_charge.members.begin(), m_charge.members.end(),
+                                              [this](uint32_t id) { return FindTeamUnit(id, true) == nullptr; }),
+                               m_charge.members.end());
+
+        if (!target) {
+            end = "the target is destroyed";
+
+        } else {
+            if (target->IsVisibleToTeam(m_team)) {
+                m_charge.at = Point(target->grid_x, target->grid_y);
+                m_charge.last_seen = turn;
+            }
+
+            if (turn - m_charge.last_seen > 2) {
+                end = "the target is out of sight";
+
+            } else if (m_charge.members.size() * 2 < m_charge.members_at_start) {
+                end = "half the chargers are lost";
+
+            } else if (turn - m_charge.start_turn > 12) {
+                end = "the charge has taken 12 turns";
+
+            } else if (JevAi_GetDistance(center, m_charge.at) > extent + 15) {
+                // no chase across the map (jb17-120 world 3: a Scout drew the group 15 cells north into known enemy
+                // Missile Launchers, 4 units lost on turns 69-73)
+                end = "the target left the base area";
+            }
+        }
+
+        if (end.empty()) {
+            return;
+        }
+
+        SDL_Log("Jev %s: the Defend group's charge on the enemy at %s ends: %s, %d of %d chargers left.", GetTeamName(),
+                JevAi_FormatPoint(m_charge.at).c_str(), end.c_str(), static_cast<int32_t>(m_charge.members.size()),
+                static_cast<int32_t>(m_charge.members_at_start));
+
+        m_charge = GroupCharge{};
+
+        return;
+    }
+
+    // the group: the Defend group's armed units and the interceptors; air defense and support stay back
+    std::vector<UnitInfo*> group;
+    int32_t group_range = 0;
+
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+         it != it_end; ++it) {
+        UnitInfo* unit = it->Get();
+
+        if (unit->team != m_team || unit->hits == 0 || unit->GetBaseValues()->GetAttribute(ATTRIB_ATTACK) == 0 ||
+            unit->GetUnitType() == SP_FLAK || !(IsDefender(unit) || IsInterceptor(unit))) {
+            continue;
+        }
+
+        group.push_back(unit);
+        group_range = std::max(group_range, unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE));
+    }
+
+    if (group.size() < 2) {
+        return;
+    }
+
+    int32_t front_speed = 0;
+    int32_t group_speed = 0;
+
+    for (UnitInfo* unit : group) {
+        group_speed = std::max(group_speed, unit->GetBaseValues()->GetAttribute(ATTRIB_SPEED));
+
+        if (!JevAi_IsLongRange(m_team, unit->GetUnitType()) && !IsInterceptor(unit)) {
+            front_speed = std::max(front_speed, unit->GetBaseValues()->GetAttribute(ATTRIB_SPEED));
+        }
+    }
+
+    if (front_speed == 0) {
+        front_speed = group_speed;
+    }
+
+    // enemies near the base, nearest first: units and armed buildings on the ground the team sees
+    std::vector<std::pair<int32_t, UnitInfo*>> candidates;
+
+    for (auto* list : {&UnitsManager_MobileLandSeaUnits, &UnitsManager_StationaryUnits}) {
+        for (auto it = list->Begin(), it_end = list->End(); it != it_end; ++it) {
+            UnitInfo* enemy = it->Get();
+            const Point at(enemy->grid_x, enemy->grid_y);
+
+            if (enemy->team == m_team || enemy->team == PLAYER_TEAM_ALIEN || enemy->hits == 0 ||
+                !enemy->IsVisibleToTeam(m_team) || enemy->GetBaseValues()->GetAttribute(ATTRIB_ATTACK) == 0 ||
+                !Access_IsValidAttackTargetType(enemy->GetUnitType(), TANK) ||
+                JevAi_GetDistance(center, at) > extent + 15) {
+                continue;
+            }
+
+            // not one more than twice as fast as the front line, a Scout: the interceptors' (jb17-120 world 3; an
+            // Assault Gun at 12 against Tanks at 6 stays a target: jb17b world 3, raiders that killed the builders were
+            // left alone), and not one under the guns of an enemy building the team knows fires, which the fight
+            // estimate does not see
+            if (enemy->GetBaseValues()->GetAttribute(ATTRIB_SPEED) > 2 * front_speed ||
+                InKnownBuildingReach(at, at)) {
+                continue;
+            }
+
+            candidates.push_back({JevAi_GetDistance(center, at), enemy});
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    if (candidates.size() > 4) {
+        candidates.resize(4);
+    }
+
+    UnitInfo* chosen = nullptr;
+    Fight chosen_fight{};
+    bool chosen_last_resort = false;
+    int64_t chosen_score = INT64_MIN;
+
+    for (const auto& [distance, enemy] : candidates) {
+        const Point at(enemy->grid_x, enemy->grid_y);
+        const int32_t enemy_range = enemy->GetBaseValues()->GetAttribute(ATTRIB_RANGE);
+        UnitInfo* lead = nullptr;
+        int32_t lead_distance = INT32_MAX;
+
+        // the lead: the nearest front line unit that can hit it, else the nearest that can
+        for (const bool front_only : {true, false}) {
+            for (UnitInfo* unit : group) {
+                if ((front_only && JevAi_IsLongRange(m_team, unit->GetUnitType())) || unit->ammo == 0 ||
+                    !Access_IsValidAttackTargetType(unit->GetUnitType(), enemy->GetUnitType())) {
+                    continue;
+                }
+
+                const int32_t to_enemy = JevAi_GetDistance(Point(unit->grid_x, unit->grid_y), at);
+
+                if (to_enemy < lead_distance) {
+                    lead = unit;
+                    lead_distance = to_enemy;
+                }
+            }
+
+            if (lead) {
+                break;
+            }
+        }
+
+        if (!lead) {
+            continue;
+        }
+
+        Fight fight{};
+        int32_t turns = 0;
+
+        if (!EstimateCharge(lead, enemy, fight, turns) || turns > 2) {
+            continue;
+        }
+
+        const bool wins = fight.target_destroyed && !fight.unit_destroyed && fight.gain >= fight.loss;
+        // a last resort: it outranges every unit of the group, stands within its reach of the base and hit the team
+        // in the last 3 turns (j17-b16 world 0: a Missile Launcher of range 12 killed 10 units one by one)
+        // and only when the estimate says the target falls (jb17-120 world 3: two last resort charges on a Missile
+        // Launcher it could not destroy, 5 units lost)
+        const bool last_resort = fight.target_destroyed && enemy_range > group_range &&
+                                 distance <= extent + enemy_range + 2 &&
+                                 std::any_of(m_attacks.begin(), m_attacks.end(), [&](const Attack& attack) {
+                                     return turn - attack.turn <= 3 && JevAi_GetDistance(attack.attacker, at) <= 1;
+                                 });
+
+        if (!wins && !last_resort) {
+            continue;
+        }
+
+        const int64_t score = wins ? 1000 + fight.gain - fight.loss : -distance;
+
+        if (score > chosen_score) {
+            chosen = enemy;
+            chosen_fight = fight;
+            chosen_last_resort = last_resort && !wins;
+            chosen_score = score;
+        }
+    }
+
+    if (!chosen) {
+        return;
+    }
+
+    m_charge.active = true;
+    m_charge.target_id = chosen->GetId();
+    m_charge.at = Point(chosen->grid_x, chosen->grid_y);
+    m_charge.target_range = chosen->GetBaseValues()->GetAttribute(ATTRIB_RANGE);
+    m_charge.start_turn = turn;
+    m_charge.last_seen = turn;
+    m_charge.launched = false;
+    m_charge.last_resort = chosen_last_resort;
+    m_charge.members.clear();
+
+    for (UnitInfo* unit : group) {
+        m_charge.members.push_back(unit->GetId());
+    }
+
+    m_charge.members_at_start = m_charge.members.size();
+
+    SDL_Log("Jev %s: the Defend group charges the enemy %s at %s with %d units, %s: estimate over %d turns with %d of "
+            "its units in reach, %d enemies covering it, target %s, gain %d, loss %d.",
+            GetTeamName(), JevAi_GetUnitName(chosen).c_str(), JevAi_FormatPoint(m_charge.at).c_str(),
+            static_cast<int32_t>(m_charge.members.size()), chosen_last_resort ? "a last resort" : "a fight it wins",
+            chosen_fight.turns, chosen_fight.allies + 1, chosen_fight.enemies,
+            chosen_fight.target_destroyed ? "destroyed" : "survives", chosen_fight.gain, chosen_fight.loss);
+}
+
+bool JevAi::ScriptCharger() {
+    // a member of the Defend group's charge, with its options built: fire first, focused (what dies this turn, then
+    // what outranges the group, then the target), else move. Long range units go to their own firing range and no
+    // closer; the front line waits outside the target's reach until every front line unit is within a move of firing,
+    // then goes in together.
+    if (!IsChargeMember(&*m_unit)) {
+        return false;
+    }
+
+    UnitInfo* unit = &*m_unit;
+    UnitValues* values = unit->GetBaseValues();
+    const Point position(unit->grid_x, unit->grid_y);
+    const int32_t own_range = values->GetAttribute(ATTRIB_RANGE);
+    UnitInfo* target = FindTeamUnit(m_charge.target_id, false);
+    const Option* fire = nullptr;
+    int64_t fire_score = INT64_MIN;
+
+    for (const Option& option : m_options) {
+        if (option.action != Action::ATTACK || !option.target) {
+            continue;
+        }
+
+        UnitInfo* aim = &*option.target;
+        UnitValues* aim_values = aim->GetBaseValues();
+        const int32_t damage = std::max(1, values->GetAttribute(ATTRIB_ATTACK) - aim_values->GetAttribute(ATTRIB_ARMOR)) *
+                               std::max(1, values->GetAttribute(ATTRIB_ROUNDS));
+        const int64_t score = (aim->hits <= damage ? 1000 : 0) +
+                              (aim_values->GetAttribute(ATTRIB_RANGE) > own_range ? 500 : 0) + (aim == target ? 200 : 0) -
+                              JevAi_GetDistance(position, Point(aim->grid_x, aim->grid_y));
+
+        if (score > fire_score) {
+            fire = &option;
+            fire_score = score;
+        }
+    }
+
+    if (fire) {
+        const Option chosen = *fire;
+
+        ApplyScripted(chosen, "the Defend group charges, focused fire");
+
+        return true;
+    }
+
+    if (!target || unit->speed == 0) {
+        FinishUnit();
+
+        return true;
+    }
+
+    const Point at = m_charge.at;
+    const int32_t target_range = m_charge.target_range;
+    const bool long_range = JevAi_IsLongRange(m_team, unit->GetUnitType());
+
+    if (!m_charge.launched) {
+        bool ready = true;
+
+        for (uint32_t id : m_charge.members) {
+            UnitInfo* member = FindTeamUnit(id, true);
+
+            if (member && !JevAi_IsLongRange(m_team, member->GetUnitType())) {
+                UnitValues* member_values = member->GetBaseValues();
+
+                ready = ready && JevAi_GetDistance(Point(member->grid_x, member->grid_y), at) <=
+                                     member_values->GetAttribute(ATTRIB_SPEED) + member_values->GetAttribute(ATTRIB_RANGE);
+            }
+        }
+
+        if (ready) {
+            m_charge.launched = true;
+
+            SDL_Log("Jev %s: the Defend group's charge on the enemy at %s goes in: every front line unit is within a "
+                    "move of firing.",
+                    GetTeamName(), JevAi_FormatPoint(at).c_str());
+        }
+    }
+
+    // the cell to move to this turn
+    const auto value = [&](Point cell) {
+        const int32_t distance = JevAi_GetDistance(cell, at);
+
+        if (long_range) {
+            // at its own range, out of the target's when it outranges it
+            const bool outside = own_range <= target_range || distance > target_range;
+
+            return (outside ? 0 : 100) + std::abs(distance - own_range);
+        }
+
+        if (!m_charge.launched) {
+            // the jump-off line: just outside the target's reach
+            return distance > target_range ? distance - target_range : 100 + (target_range - distance);
+        }
+
+        return distance;
+    };
+
+    Point best = position;
+    int32_t best_value = value(position);
+
+    for (int32_t x = position.x - unit->speed; x <= position.x + unit->speed; ++x) {
+        for (int32_t y = position.y - unit->speed; y <= position.y + unit->speed; ++y) {
+            const Point cell(x, y);
+            const int32_t cost = GetReachCost(cell);
+
+            if (cost <= 0 || cost > unit->speed || IsFactoryExit(cell) ||
+                !Access_IsAccessible(unit->GetUnitType(), m_team, x, y, AccessModifier_SameClassBlocks) ||
+                InKnownBuildingReach(cell, at)) {
+                continue;
+            }
+
+            const int32_t cell_value = value(cell);
+
+            if (cell_value < best_value) {
+                best = cell;
+                best_value = cell_value;
+            }
+        }
+    }
+
+    if (best == position) {
+        FinishUnit();
+
+        return true;
+    }
+
+    m_options.push_back({"g" + std::to_string(m_options.size()),
+                         Action::MOVE,
+                         best,
+                         INVALID_ID,
+                         nullptr,
+                         "move to " + JevAi_FormatPoint(best) + " for the Defend group's charge on the enemy at " +
+                             JevAi_FormatPoint(at) +
+                             (long_range ? ", to fire from its own range"
+                                         : (m_charge.launched ? ", going in" : ", the jump-off line out of its reach")),
+                         0,
+                         {{"action", "move"}, {"to", JevAi_PointData(best)}}});
+
+    const Option chosen = m_options.back();
+
+    ApplyScripted(chosen, "the Defend group charges");
+
+    return true;
+}
+
 void JevAi::AddChargeOptions(UnitInfo* unit) {
     // close in on an enemy the unit cannot fire at this turn. A charge is a desperation move (the user, 2026-11-13:
     // only when out of choices, with a long range enemy near the base; without vision the unit can be wiped out) or
@@ -7762,10 +8305,31 @@ bool JevAi::ContinueToSite() {
 
     m_sites.erase(entry);
 
-    if (!JevAi_IsSiteFree(m_team, site.unit_type, site.site, &*m_unit) ||
-        GameManager_TurnCounter - site.turn > site.walk_turns) {
-        SDL_Log("Jev %s: %s gives up the %s site at %s.", GetTeamName(), JevAi_GetUnitName(&*m_unit).c_str(),
-                JevAi_GetTypeName(site.unit_type).c_str(), JevAi_FormatPoint(site.site).c_str());
+    const bool site_free = JevAi_IsSiteFree(m_team, site.unit_type, site.site, &*m_unit);
+
+    if (!site_free || GameManager_TurnCounter - site.turn > site.walk_turns) {
+        // why, for the loop's failure review (jb17c-120: 7 mine sites given up on world 0, 3 Heavy Vehicle Plant
+        // sites on world 9, the Constructors' turns lost to Eco-spheres)
+        std::string blocker;
+
+        for (int32_t dx = 0; dx < JevAi_GetSize(site.unit_type) && blocker.empty(); ++dx) {
+            for (int32_t dy = 0; dy < JevAi_GetSize(site.unit_type) && blocker.empty(); ++dy) {
+                for (auto* list : {&UnitsManager_MobileLandSeaUnits, &UnitsManager_StationaryUnits}) {
+                    for (auto it = list->Begin(), it_end = list->End(); it != it_end; ++it) {
+                        if ((*it).hits > 0 && it->Get() != &*m_unit && (*it).grid_x == site.site.x + dx &&
+                            (*it).grid_y == site.site.y + dy) {
+                            blocker = std::string((*it).team == m_team ? "own " : "enemy ") + JevAi_GetUnitName(it->Get());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        SDL_Log("Jev %s: %s gives up the %s site at %s: %s.", GetTeamName(), JevAi_GetUnitName(&*m_unit).c_str(),
+                JevAi_GetTypeName(site.unit_type).c_str(), JevAi_FormatPoint(site.site).c_str(),
+                !site_free ? ("the site is taken" + (blocker.empty() ? std::string() : " by " + blocker)).c_str()
+                           : ("the walk took more than " + std::to_string(site.walk_turns) + " turns").c_str());
 
         m_given_up_sites.push_back({site.site, GameManager_TurnCounter});
 
@@ -8029,6 +8593,7 @@ void JevAi::BeginTurn() {
         m_builder_losses.clear();
         m_survey_losses.clear();
         m_threat_hits.clear();
+        m_charge = GroupCharge{};
         m_survey_claims.clear();
         m_survey_attempts.clear();
         m_survey_center = Point(-1, -1);
@@ -8401,6 +8966,8 @@ void JevAi::BeginTurn() {
 
     SDL_Log("Jev %s: turn %d, %d units, buildings:%s", GetTeamName(), GameManager_TurnCounter,
             static_cast<int32_t>(m_units.size()), buildings.c_str());
+
+    UpdateGroupCharge();
 
     if (GameManager_TurnCounter % 20 == 1) {
         LogMineGround();
@@ -9030,6 +9597,14 @@ bool JevAi::CheckEndTurn() {
                             }
                         }
 
+                        // a member of the Defend group's charge: its options are built and the charge script
+                        // picks among them
+                        if (unit->hits > 0 && Task_IsReadyToTakeOrders(&*unit) && IsChargeMember(&*unit) &&
+                            std::find(m_handled.begin(), m_handled.end(), unit) == m_handled.end()) {
+                            m_unit = unit;
+                            break;
+                        }
+
                         if (unit->hits > 0 && Task_IsReadyToTakeOrders(&*unit) && !quiet_sentry &&
                             (IsDefender(&*unit) || IsRaider(&*unit))) {
                             const int32_t scripted = IsRaider(&*unit) ? ScriptRaider(&*unit) : ScriptDefender(&*unit);
@@ -9098,6 +9673,10 @@ bool JevAi::CheckEndTurn() {
                 AddMoveOptions(&*m_unit);
             }
 
+            if (!is_construction && ScriptCharger()) {
+                return true;
+            }
+
             if (JevAi_IsBuilder(m_unit->GetUnitType())) {
                 AddBuildOptions(&*m_unit);
                 AddRefillOptions(&*m_unit);
@@ -9144,6 +9723,19 @@ bool JevAi::CheckEndTurn() {
                     ", enemy aircraft hit your units near here on the last 2 turns and you cannot shoot at them";
                 m_options.back().data["air_threat"] = true;
             }
+            // no "stay" under fire the unit cannot answer: nothing of its own to shoot at and an enemy that outranges
+            // it fired here on the last turns, while it has somewhere to move (DEFENSE-LOOP-PLAN slice 3; j16-b15:
+            // Tanks, Assault Guns and Missile Crawlers chose "stay" 204 times, many at danger 24-56)
+            if (!is_construction && danger_here > 0 && InAttackerReach(&*m_unit, Point(m_unit->grid_x, m_unit->grid_y)) &&
+                std::none_of(m_options.begin(), m_options.end(),
+                             [](const Option& option) { return option.action == Action::ATTACK; }) &&
+                std::count_if(m_options.begin(), m_options.end(),
+                              [](const Option& option) { return option.action == Action::MOVE; }) > 1) {
+                m_options.erase(std::remove_if(m_options.begin(), m_options.end(),
+                                               [](const Option& option) { return option.action == Action::STAY; }),
+                                m_options.end());
+            }
+
             m_question = is_construction ? "construction" : "military";
             ++m_unit_picks;
 

@@ -3,6 +3,70 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-15: bundle17 (group charge, no stay under fire, far-mine air cover, Eco-sphere pacing, the loop tools)
+
+Why (j16-j18, DEFENSE-LOOP-PLAN.md slices 3, 4 and 7): after turn 90 Jev killed 0.3-0.7 units per unit lost and
+took 70-82% of its damage from enemies it could not answer; units asked alone dithered and chose "stay" under fire;
+far mines' lines were cut by planes; Eco-spheres were built while the army had open places.
+
+- **Group charge** (slice 3, agreed with the user 2026-11-15): once a turn the controller picks, among the 4 armed
+  enemies nearest the base (within its edge + 15), one the Defend group is estimated to destroy for more than it
+  loses (EstimateFight with the nearest front line unit as lead), else as a last resort one that outranges the whole
+  group, stands within its reach of the base and hit the team in the last 3 turns. The members (the Defend group's
+  armed units and the interceptors; Mobile Anti Aircraft and support stay back) act by script: fire first, focused
+  (what dies this turn, then what outranges the group, then the target); long range units move to their own firing
+  range, out of the target's when they outrange it; the front line waits on the jump-off line outside the target's
+  reach until every front line unit is within a move of firing, then goes in. The charge ends when the target is
+  destroyed, out of sight 2 turns, half the chargers are lost or after 12 turns. Deviation from the plan: the group
+  decision is scripted, not a question to Jev; revisit with the logs.
+- No "stay" for a military unit with nothing to shoot at, under fire from an enemy that outranges it, while it has
+  two or more moves.
+- Far mines (the user's design, 2026-11-15): connectors with no base building but mines and defenses within 4 cells
+  need an Anti Aircraft turret over them once planes are seen, up to 4 more turrets than the base's 10 (one per 7 such
+  connectors); turret sites within a Missile Launcher's reach score as covered from ground units (slice 4).
+- Connector cells another builder walks to are not offered (j18 world 0: 7 sites given up on the far mine's line).
+- Eco-sphere pacing (slice 7): after the first, once an enemy was seen, a new Eco-sphere waits while the Defend group
+  has open places and the base stores under 20 raw materials.
+- Tools: `tools/jev_gate.py` (candidate against baseline, rules fixed before use: reject on a new elimination or
+  points under 80%; keep when 2 of 4 leading indicators improve beyond their margins and none worsens), `tools/jev_loop.py`
+  (mock check with expected log texts, paid batch, measures, gate, failure review, one report), new measures in
+  `tools/jev_measures.py` (charges, "stay" answers in danger, turns a mine waits for connectors, Eco-spheres held).
+
+Mock m-b17a (worlds 0/3/9, 120 turns, random answers): charges 7/10/12, all winnable, 6/8/8 ended with the target
+destroyed, 1 called off for half the chargers lost; focused shots 11/33/15; no "stay" in danger; Eco-spheres held
+7/14/7 times; no falsified game.
+
+Loop b17 (`runs/b17-loop.md`), paid jb17-120 ($0.016): **REJECT** against j18-b16-120: world 3 wiped out by turn 120
+(j18: 181 points), points 73/0/172 (j18 171/181/339). Units ratio 0.27 (0.32), worth ratio 0.36 (0.54), kills per
+unit lost 0.48 (0.46), unanswered damage 63% (75%). Causes in the logs:
+- world 3, turn 69: a charge on an enemy Scout followed it 15 cells north under two known enemy Missile Launchers
+  (EstimateFight sees only visible enemies); 4 units lost on turns 69-73;
+- two last resort charges on a Missile Launcher the estimate did not see falling: 5 units lost;
+- Eco-sphere pacing held new Eco-spheres from turn 28 on world 3 (an enemy seen on turn 9): Eco-spheres at turn 100
+  1/2/4 against j18's 3/5/6.
+Fixed (b17b): no charge target faster than the front line or under a known enemy building's guns; no charger moves
+into such reach; the charge ends when the target leaves the base area (edge + 15); last resort only when the
+estimate says the target falls; pacing only while the enemy units seen near the base in the last 10 turns outnumber
+the Defend group's.
+
+Loop b17b (`runs/b17b-loop.md`, 2 games at a time, $0.022): **REJECT**: world 3 wiped out on turn 118 again. Against
+j18 the other indicators improved: units ratio 0.51 (0.32), worth ratio 0.61 (0.54), kills per unit lost 0.50
+(0.46), unanswered damage 63% (75%); world 9 worth 0.97 of classic's at turn 120, 287 points. World 3's cause: the
+new "no target faster than the front line" rule excluded enemy Assault Guns (speed 12 against Tanks' 6), the raiders
+that killed a Constructor, 3 Engineers and the Radar inside the base on turns 60-67; income stayed at 12 a turn.
+Fixed (b17c): only targets more than twice as fast as the front line are left out (Scouts), and the group's own
+speed counts when it has no front line units.
+
+Loop b17c (`runs/b17c-loop.md`, $0.020): **REJECT on points** (mean 134 against j18's 230; the rule rejects under
+80%), no elimination. The fighting indicators improved most so far: kills per unit lost after turn 90 0.97 (j18
+0.46; world 9 1.43), units ratio 0.51 (0.32), unanswered damage 65% (75%), worth ratio 0.54 (0.54). Points
+112/72/218 (171/181/339): Eco-spheres on at turn 120 2/1/6 (3/6/8); pacing held none. Constructors gave up sites
+again and again (world 0: 7 mine sites, world 9: 3 Heavy Vehicle Plant sites), and their time went to mines and
+factories, at faster rows, instead of Eco-spheres. After it: the give-up log line says why (site taken, by what, or
+walk too long). The user relaxed the gate's points floor to 50% ("we must teach Jev to defend, that's more important"):
+re-gated, **KEEP** (better: units ratio, kills per unit lost, unanswered damage). Committed as bundle 17; jb17c-120 is
+the new baseline.
+
 ## 2026-11-15: bundle16 (Surveyor laps, mine saving holds the factories, Missile Launchers and Crawlers by script)
 
 Why (j16-b15-long200, DEFENSE-LOOP-PLAN.md slices 1, 2, part of 5, 6): rich deposits (raw 13 to 16) 2 to 19 cells from

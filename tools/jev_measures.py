@@ -103,6 +103,9 @@ def measure(folder):
     builders_lost_in_base = 0
     rich_known = None
     rich_sites = {}
+    charges = collections.Counter()
+    mine_cut_turns = set()
+    eco_waits = 0
     log = folder / 'game.log'
     lines = log.read_text(errors='replace').splitlines() if log.exists() else []
     for line in lines:
@@ -150,6 +153,19 @@ def measure(folder):
             if unit in BUILDERS and any(max(abs(x - bx), abs(y - by)) <= 6 for bx, by in buildings):
                 builders_lost_in_base += 1
             continue
+        if 'the Defend group charges the enemy' in line:
+            charges['started'] += 1
+            charges['last resort' if 'a last resort' in line else 'winnable'] += 1
+        elif "the Defend group's charge on the enemy at" in line and ' ends: ' in line:
+            charges['ended: ' + line.split(' ends: ')[1].split(',')[0]] += 1
+        elif "the Defend group's charge on the enemy at" in line and 'goes in' in line:
+            charges['went in'] += 1
+        elif 'the Defend group charges, focused fire, no question' in line:
+            charges['focused shots'] += 1
+        if re.search(r'the Mining Station at \[\d+,\d+\] (is not joined to the powered base|needs \d+ connectors)', line):
+            mine_cut_turns.add(turn)
+        if 'a new Eco-sphere waits' in line:
+            eco_waits += 1
         m = re.search(r'survey: center .*?, (\d+) rich raw cells known', line)
         if m:
             rich_known = int(m.group(1))
@@ -182,6 +198,25 @@ def measure(folder):
     result['anti_air_lost'] = dict(aa_lost)
     result['builders_lost_in_base'] = builders_lost_in_base
     result['rich_raw_cells_known'] = rich_known
+    result['charges'] = dict(charges)
+    result['mine_cut_turns'] = len(mine_cut_turns)
+    result['eco_waits'] = eco_waits
+    # "stay" answers by military units in danger, from Jev's answers
+    stays_in_danger = 0
+    questions = folder / 'questions.jsonl'
+    if questions.exists():
+        for line in questions.open():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            request = row.get('request', {})
+            if 'military' not in request.get('questions', {}):
+                continue
+            if row.get('reply', {}).get('choice') == 'stay' and \
+                    request.get('state', {}).get('you', {}).get('danger_here', 0) > 0:
+                stays_in_danger += 1
+    result['stays_in_danger'] = stays_in_danger
     surveyed_by_50 = sum(1 for at in rich_sites.values() if at is not None and at <= 50)
     result['rich_sites_surveyed_by_50'] = f'{surveyed_by_50} of {len(rich_sites)}' if rich_sites else None
     return result
@@ -220,6 +255,8 @@ def show(results):
         print(f"   builders lost within 6 cells of the base: {r['builders_lost_in_base']}")
         print(f"   survey: rich raw cells known {r['rich_raw_cells_known']}, map rich sites (12+) surveyed by turn 50:"
               f" {r['rich_sites_surveyed_by_50']}")
+        print(f"   group charges: {r['charges'] or 'none'}; 'stay' answers in danger {r['stays_in_danger']}; turns a mine "
+              f"waited for its connectors {r['mine_cut_turns']}; Eco-spheres held for the army {r['eco_waits']}")
 
 
 def main():
