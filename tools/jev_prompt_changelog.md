@@ -3,6 +3,92 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-15: bundle16 (Surveyor laps, mine saving holds the factories, Missile Launchers and Crawlers by script)
+
+Why (j16-b15-long200, DEFENSE-LOOP-PLAN.md slices 1, 2, part of 5, 6): rich deposits (raw 13 to 16) 2 to 19 cells from
+Jev's buildings were never surveyed: the Surveyor never left the 14-cell square while unsafe cells stayed in it, one
+Surveyor and none after 3 lost (worlds 0 and 3 without one from turns 114 and 152). World 0 mined 8 raw a turn until
+turn 130 while the factories spent what the saving Constructor needed. The Missile Launcher (world 3: 20 shots, 15
+kills) was chosen 6 times in three games, the Missile Crawler offered 100 to 160 times a game and never chosen.
+
+- Surveyor script v2: square laps 1, 5, 9 ... 33 cells around the middle of the base (on even x and y, the lines on
+  odd rows and columns, so every raw cell is surveyed), the first six laps first; each Surveyor claims one side, walks
+  it without turning back, as far along the line as its movement goes; the side toward the enemy last; waypoints in
+  danger or where a Surveyor was lost in the last 30 turns kept for later, a waypoint tried 4 times given up. A fuel
+  cell of 4 to 9 (not next to an own mine) sends it 2 cells to the side to see the fuel peak.
+- Surveyors: at least 2, up to 4 while the base stores 30 raw or more, none once the laps are done; production pauses
+  only after 3 losses in 30 turns (was: none after 3 lost).
+- While a Constructor saves up for a mine, factories start nothing but a missing Surveyor and Engineers take no raw
+  materials for their own builds; once it carries half the mine, Eco-spheres and Habitats wait too.
+- Missile Launchers by script for Engineers once an enemy was seen: 2, one more per 6 raw mined beyond 12, up to 8,
+  after air defense and mine connectors; sites where a Radar sees score higher; the Engineer loads first when a site
+  is there.
+- Missile Crawlers fill the Defend group's long range places without a question once enemy long range units were
+  seen, before the front line Tank.
+- No turret site within reach of enemy long range units seen or firing in the last 2 turns.
+- Logs every 20 turns: "survey: center, innermost open lap, land surveyed within 14 and 24, rich raw cells known".
+- `tools/jev_measures.py`: the defense plan's measures per game (units and worth against classic at 100/120/140,
+  hits and kills per unit lost after turn 90, damage from enemies the target could not answer, planes destroyed, AA
+  lost, builders lost in the base, points lost, rich sites surveyed).
+
+Baseline c2-classic-long200 (classic against classic, 200 turns, free): the red seat survives on all three maps.
+
+Mock (random answers; they show the rules fire, not how Jev plays), 100 turns, against m-b15c at turn 100:
+- m-b16a: world 9 both rich sites surveyed by turn 41, 7 mines and 54 raw a turn (6 and 40); world 0 one mine: a
+  Surveyor sent back and forth for 20 turns and the savings spent on an Eco-sphere (both fixed).
+- m-b16b (worlds 0/3/9/6): mines 2/4/8/5, raw 13/29/57/33 a turn; Missile Launchers and Crawlers built and firing.
+- m-b16c (after moving along the line and skipping the own mine's fuel): world 0 raw 16 site surveyed by turn 61,
+  6 mines and 38 raw a turn (4 and 21); world 9 7 mines, 54 raw.
+
+j17-b16-120 (exe bundle16, worlds 0/3/9, 120 turns, about $0.018): rank 1 on points in all three at turn 120
+(62/129/341; j16: 74/189/356). Raw a turn at turn 100: 21/27/46 (j16: 8/27/34), mines at 120: 5/3/5 (2/3/4). Units
+against classic at 120: 8/34, 16/27, 19/48 (j16: 21/31, 14/27, 21/28). Found, fixed in the working tree, not tested:
+- Missile Launchers: 13-16 loads a game, 0/1/5 built: partial loads (base stock 7-14) went to Gun Turrets on Jev's
+  answers. Now Gun Turret and Artillery options are dropped for Engineers while a Launcher is wanted and sited.
+- Surveyors lost 5/7/6: one enemy Missile Launcher killed 3 on world 3; Scouts and Tanks seen a turn before. Now they
+  keep out of known firing buildings' reach and of armed units seen in the last 2 turns (with a move's margin).
+- World 0: one enemy Missile Launcher (range 12) killed 10 units on the same Defend posts, turns 96-118: kept posts
+  were not checked against known firing buildings. Now they are.
+Added after j17 (mock m-b16d to m-b16g, then the rerun j18):
+- Factories follow income: one Heavy Vehicle Plant per 12 raw mined a turn, up to 4, with stock 20 or more
+  (j17: one plant until turn 120 at 27-46 a turn, 70-125 stored); the Defend group's extra places while raw
+  materials pile up go up to income / 4 (was 4).
+- The first two Surveyors come before more Engineers once there are two Engineers.
+- A Surveyor whose waypoint is beyond this turn's movement hops one turn toward it to the nearest safe cell (m-b16d
+  world 3: sent 20 cells off, it crossed a known enemy Missile Launcher's reach). Surveyors lost per game in mock:
+  5-8 before, 1-7 after.
+- Missile Launcher sites: toward the threat axes (the 1-2 directions ground hits on the base came from in the last
+  40 turns, else the enemy direction), in the outer 3 cells of the base, at least 4 cells from other Missile
+  Launchers standing or planned (m-b16d: five in a clump facing west with the hits from the north and east, four in
+  a 2 by 2 block at a base center). m-b16f: spread 4+ apart, mostly toward the hit directions.
+- Scripted Missile Crawlers only once enemy units of range 8 or more were seen (Rocket Launchers, Missile Crawlers,
+  Cruisers; not Assault Guns) and the base mines 16 raw a turn (m-b16f world 3: an Assault Gun seen on turn 45 put
+  the only plant on a 12-turn Crawler on 8 raw a turn; the plant was destroyed on turn 54).
+- Known weakness, not fixed: losing the only Heavy Vehicle Plant and the Constructors is final (mock world 3, three
+  runs, the mock's random answers; ai-controller-plan.md Later).
+
+j18-b16-120 (exe bundle16 with the changes above, $0.022): first on points in all three at turn 120, 171/181/339
+(j17 62/129/341, j16 74/189/356). Raw a turn at turn 100 29/26/32 (j17 21/27/46). Units against classic at 120:
+10/38, 8/34, 17/36 (j17 8/34, 16/27, 19/48). Missile Launchers standing at 120: 1/4/5 (j17 0/0/1), placed toward
+the threat axis of when they were ordered (world 3: north-west on turn 85, the attacks moved east by turn 97).
+Mines only 3 a game: world 0's raw 16 site 20 cells out was surveyed by turn 81, ordered on turn 74, 14 connectors,
+the line cut by planes on turns 94 and 97, running from about turn 105. Surveyors lost 6/5/5, mostly to enemy
+Scouts, Tanks and Assault Guns arriving on the enemy's turn. The income factory rule fired only on world 9.
+
+Design review after j18 (2026-11-15), not tested in a paid batch yet:
+- A Constructor without a question while the team has fewer than two, first among the Heavy Vehicle Plant's
+  scripts (j16 world 3: Jev took a Tank both times it had none; 9 of 9 times it chose one with one left).
+- The income factory rule no longer needs 20 raw in stock (j18 worlds 0 and 3: it never fired).
+- The enemy approach and the mine sites measure from the base center, as defense sites, posts and the survey laps
+  do (GetBasePosition is one building and jumps when it dies).
+- Scripted mines, fuel fixes, factories, Missile Launchers and Anti Aircraft turrets go up at the fastest row the
+  builder's cargo pays for (the user, 2026-11-15: x4 for the very important ones). A builder pays the whole build from
+  its cargo, Engineer 40, Constructor 60: a mine at 5 turns for 56 instead of 12 for 24, a Missile Launcher at 8 for
+  40 instead of 12 for 24; a full x4 Launcher (3 turns, 72) does not fit an Engineer. Mock m-b16i: 15 of 17 scripted
+  key builds at a faster row (j18: 0 of 54 for mines, fuel fixes and factories).
+
+Committed as bundle 16 (2026-11-15).
+
 ## 2026-11-15: bundle15 (Engineers, early and deeper AA, Mobile AA among the Eco-spheres, safer Radars)
 
 Why (j15-b14-long200): on world 0 Jev had 3 Engineers when the first plane was seen: one walked into an unseen enemy

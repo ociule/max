@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Defense measures of Jev games, per game, from runs/NAME/ (game.log, stats.jsonl, run.json).
+
+    python3 tools/jev_measures.py runs/j16-b15-long200-w0-s42 runs/j16-b15-long200-w3-s7
+    python3 tools/jev_measures.py --label j16-b15-long200        every runs/LABEL-* folder
+
+The measures of DEFENSE-LOOP-PLAN.md ("Measures"), next to rank, points and worth:
+
+- the turn of the first hit on a base building, and the turns from it to the wipe out or the end;
+- units and worth of both teams at turns 100, 120 and 140 (stats.jsonl), Jev's factories, mines and raw income
+  at those turns (Jev's turn lines);
+- hits landed and kills per unit lost, by unit type, from turn 90 on;
+- damage taken from enemies the target could not fire back at ("target outranged or wrong target type");
+- planes destroyed by the team's air defense, Anti Aircraft turrets lost and to what;
+- builders (Engineers, Constructors) lost within 6 cells of the team's buildings;
+- Eco-spheres working at those turns and the points lost with destroyed ones;
+- surveying: rich raw cells known (survey lines) and the map's rich sites within 24 cells surveyed by turn 50
+  (mine ground lines).
+
+The team is red (Jev in the usual batches; the classic red seat in classic against classic baselines). Game logs
+of classic against classic have no Jev lines: their per type losses, factories and mines stay empty.
+"""
+
+import argparse
+import collections
+import json
+import pathlib
+import re
+import sys
+
+RUNS = pathlib.Path(__file__).resolve().parent.parent / 'runs'
+TURNS = (100, 120, 140)
+AIRCRAFT = {'Ground Attack Plane', 'Fighter', 'Bomber', 'AWAC', 'Air Transport'}
+BUILDINGS = {
+    'Anti Aircraft', 'Artillery', 'Gun Turret', 'Missile Launcher', 'Radar', 'Storage Unit', 'Power Generator',
+    'Power Station', 'Eco-sphere', 'Mining Station', 'Habitat', 'Heavy Vehicle Plant', 'Light Vehicle Plant',
+    'Air Units Plant', 'Shipyard', 'Connector', 'Research Centre', 'Gold Refinery', 'Training Hall', 'Barracks',
+    'Fuel Tank', 'Gold Vault', 'Dock', 'Depot', 'Hangar', 'Water Platform', 'Bridge', 'Road', 'Land Mine',
+    'Sea Mine', 'Block'}
+BUILDERS = {'Engineer', 'Constructor'}
+
+HIT = re.compile(r'Hit: (\w+) (.+?) at \[(\d+),(\d+)\] range (\d+) -> (\w+) (.+?) at \[(\d+),(\d+)\], (\d+) damage, '
+                 r'(\d+) hits left, distance (\d+), (target can fire back|target outranged or wrong target type)')
+TURN = re.compile(r'Jev red: turn (\d+), (\d+) units, buildings: (.*?); base raw (-?\d+)')
+LOST = re.compile(r'Jev red: lost (.+?) at \[(\d+),(\d+)\]')
+SITE = re.compile(r'\[(\d+),(\d+)\] raw (\d+) fuel \d+ \d+ cells from a building (surveyed|not surveyed)')
+
+
+def measure(folder):
+    folder = pathlib.Path(folder)
+    result = {'name': folder.name}
+    run = json.loads((folder / 'run.json').read_text()) if (folder / 'run.json').exists() else {}
+    over = run.get('result', '') or ''
+    m = re.search(r'Game over on turn (\d+): red rank (\d+), points (\d+), worth (\d+)', over)
+    result['end_turn'] = int(m.group(1)) if m else None
+    result['rank'] = int(m.group(2)) if m else None
+    result['points'] = int(m.group(3)) if m else None
+    result['wiped_out'] = bool(m) and m.group(2) == '0'  # rank 0: out of the game
+    for side in ('red', 'green'):
+        m = re.search(side + r' rank \d+.*?factories built (\d+), mines built (\d+)', over)
+        result[side + '_factories_built'], result[side + '_mines_built'] = (int(m.group(1)), int(m.group(2))) if m \
+            else (None, None)
+
+    # units and worth of both teams, points lost
+    teams_at = {}
+    points_lost = 0
+    last_points = None
+    seen_turns = set()
+    stats = folder / 'stats.jsonl'
+    if stats.exists():
+        for line in stats.open():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            turn = row.get('turn')
+            teams = row.get('teams')
+            if not teams or turn in seen_turns or 'red' not in teams:
+                continue
+            seen_turns.add(turn)
+            points = teams['red'].get('points', 0)
+            if last_points is not None and points < last_points:
+                points_lost += last_points - points
+            last_points = points
+            if turn in TURNS:
+                teams_at[turn] = {side: {'units': value.get('units'), 'worth': value.get('worth')}
+                                  for side, value in teams.items()}
+    result['teams_at'] = teams_at
+    result['points_lost'] = points_lost
+
+    turn = 0
+    buildings = []
+    jev_at = {}
+    first_base_hit = None
+    hits = collections.Counter()
+    kills = collections.Counter()
+    lost = collections.Counter()
+    killed_by_hits = collections.Counter()
+    unanswered_damage = 0
+    damage_taken = 0
+    planes_destroyed = 0
+    aa_lost = collections.Counter()
+    builders_lost_in_base = 0
+    rich_known = None
+    rich_sites = {}
+    log = folder / 'game.log'
+    lines = log.read_text(errors='replace').splitlines() if log.exists() else []
+    for line in lines:
+        m = TURN.match(line)
+        if m:
+            turn = int(m.group(1))
+            text = m.group(3)
+            buildings = [(int(x), int(y)) for x, y in re.findall(r'at \[(\d+),(\d+)\] complex', text)]
+            if turn in TURNS:
+                mines = re.findall(r'\[mining raw (\d+)/', text)
+                jev_at[turn] = {
+                    'factories': len(re.findall(r'(?:Heavy|Light) Vehicle Plant \(|Air Units Plant \(|Shipyard \(', text)),
+                    'mines': len(mines), 'raw_mined': sum(int(x) for x in mines),
+                    'eco_spheres_on': len(re.findall(r'Eco-sphere \(Power On', text)),
+                    'missile_launchers': len(re.findall(r'Missile Launcher \(', text)),
+                    'anti_air': len(re.findall(r'Anti Aircraft \(', text))}
+            continue
+        m = re.match(r'Command line: (?:Game over on turn|Turn) (\d+)', line)
+        if m:
+            turn = int(m.group(1))
+        m = HIT.match(line)
+        if m:
+            attacker_team, attacker, target_team, target = m.group(1), m.group(2), m.group(6), m.group(7)
+            if attacker_team == 'green' and target_team == 'red':
+                damage_taken += int(m.group(10))
+                if m.group(13).startswith('target outranged'):
+                    unanswered_damage += int(m.group(10))
+                if target in BUILDINGS and target not in ('Connector',) and first_base_hit is None:
+                    first_base_hit = turn
+                if target == 'Anti Aircraft' and m.group(11) == '0':
+                    aa_lost[attacker] += 1
+                if target not in BUILDINGS and m.group(11) == '0' and turn >= 90:
+                    killed_by_hits[target] += 1
+            if attacker_team == 'red' and target_team == 'green' and turn >= 90:
+                hits[attacker] += 1
+                kills[attacker] += m.group(11) == '0'
+            if attacker_team == 'red' and target_team == 'green' and target in AIRCRAFT and m.group(11) == '0':
+                planes_destroyed += 1
+            continue
+        m = LOST.match(line)
+        if m:
+            unit, x, y = m.group(1), int(m.group(2)), int(m.group(3))
+            if turn >= 90:
+                lost[unit] += 1
+            if unit in BUILDERS and any(max(abs(x - bx), abs(y - by)) <= 6 for bx, by in buildings):
+                builders_lost_in_base += 1
+            continue
+        m = re.search(r'survey: center .*?, (\d+) rich raw cells known', line)
+        if m:
+            rich_known = int(m.group(1))
+        if 'mine ground:' in line:
+            for x, y, raw, state in SITE.findall(line):
+                if int(raw) >= 12:
+                    site = (int(x), int(y))
+                    if state == 'surveyed':
+                        rich_sites.setdefault(site, turn)
+                    else:
+                        rich_sites.setdefault(site, None) if site not in rich_sites else None
+
+    # classic against classic: no Jev lines, the units lost are the kills the enemy's hits logged
+    if not lost:
+        lost = killed_by_hits
+    result['first_base_hit'] = first_base_hit
+    end = result['end_turn'] or turn
+    result['base_hit_to_end'] = end - first_base_hit if first_base_hit is not None else None
+    result['jev_at'] = jev_at
+    per_type = {}
+    for unit in sorted(set(hits) | set(lost)):
+        per_type[unit] = {'hits': hits[unit], 'kills': kills[unit], 'lost': lost[unit]}
+    result['after_90'] = per_type
+    result['hits_after_90'] = sum(hits.values())
+    result['kills_after_90'] = sum(kills.values())
+    result['units_lost_after_90'] = sum(lost.values())
+    result['damage_taken'] = damage_taken
+    result['unanswered_damage'] = unanswered_damage
+    result['planes_destroyed'] = planes_destroyed
+    result['anti_air_lost'] = dict(aa_lost)
+    result['builders_lost_in_base'] = builders_lost_in_base
+    result['rich_raw_cells_known'] = rich_known
+    surveyed_by_50 = sum(1 for at in rich_sites.values() if at is not None and at <= 50)
+    result['rich_sites_surveyed_by_50'] = f'{surveyed_by_50} of {len(rich_sites)}' if rich_sites else None
+    return result
+
+
+def show(results):
+    def ratio(a, b):
+        return f'{a / b:.2f}' if b else '-'
+
+    for r in results:
+        print(f"== {r['name']}: rank {r['rank']}, points {r['points']}, end turn {r['end_turn']}"
+              f"{', wiped out' if r['wiped_out'] else ''}")
+        print(f"   first hit on a base building: turn {r['first_base_hit']}, {r['base_hit_to_end']} turns to the end;"
+              f" points lost with Eco-spheres {r['points_lost']}")
+        for turn in TURNS:
+            teams = r['teams_at'].get(turn)
+            jev = r['jev_at'].get(turn, {})
+            if not teams:
+                continue
+            red, green = teams.get('red', {}), teams.get('green', {})
+            print(f"   turn {turn}: units {red.get('units')}/{green.get('units')} (ratio "
+                  f"{ratio(red.get('units') or 0, green.get('units') or 0)}), worth {red.get('worth')}/"
+                  f"{green.get('worth')} ({ratio(red.get('worth') or 0, green.get('worth') or 0)})"
+                  + (f"; Jev factories {jev['factories']}, mines {jev['mines']}, raw {jev['raw_mined']}/turn, "
+                     f"Eco-spheres on {jev['eco_spheres_on']}, Missile Launchers {jev['missile_launchers']}, "
+                     f"AA {jev['anti_air']}" if jev else ''))
+        print(f"   factories built {r['red_factories_built']}/{r['green_factories_built']}, mines built "
+              f"{r['red_mines_built']}/{r['green_mines_built']}")
+        print(f"   after turn 90: hits {r['hits_after_90']}, kills {r['kills_after_90']}, units lost "
+              f"{r['units_lost_after_90']}, kills per unit lost {ratio(r['kills_after_90'], r['units_lost_after_90'])}")
+        for unit, value in r['after_90'].items():
+            print(f"      {unit}: hits {value['hits']}, kills {value['kills']}, lost {value['lost']}")
+        print(f"   damage taken {r['damage_taken']}, of it from enemies the target could not answer "
+              f"{r['unanswered_damage']} ({ratio(100 * r['unanswered_damage'], r['damage_taken'])}%)")
+        print(f"   planes destroyed {r['planes_destroyed']}, Anti Aircraft turrets lost {r['anti_air_lost']}")
+        print(f"   builders lost within 6 cells of the base: {r['builders_lost_in_base']}")
+        print(f"   survey: rich raw cells known {r['rich_raw_cells_known']}, map rich sites (12+) surveyed by turn 50:"
+              f" {r['rich_sites_surveyed_by_50']}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('folders', nargs='*', help='run folders')
+    parser.add_argument('--label', help='every runs/LABEL-* folder')
+    parser.add_argument('--json', action='store_true', help='print the numbers as JSON')
+    args = parser.parse_args()
+    folders = list(args.folders)
+    if args.label:
+        folders += sorted(str(p) for p in RUNS.glob(args.label + '-*') if p.is_dir())
+    if not folders:
+        parser.error('no run folders')
+    results = [measure(folder) for folder in folders]
+    if args.json:
+        json.dump(results, sys.stdout, indent=1, default=str)
+        print()
+    else:
+        show(results)
+
+
+if __name__ == '__main__':
+    main()

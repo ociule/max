@@ -316,6 +316,44 @@ class JevAi final : public NoneAi {
     std::vector<std::pair<Point, int32_t>> m_scout_losses;
     /// Where builders were lost and when: Radar sites keep away (mock m-b15b-w9: 6 Engineers lost on Radar sites).
     std::vector<std::pair<Point, int32_t>> m_builder_losses;
+    /// Surveyor script v2 (j16-b15-long200: rich deposits 2 to 19 cells from the base never surveyed): square laps
+    /// 4 cells apart around a survey center on even x and y, so that the lines run on odd rows and columns and survey
+    /// every raw cell; each Surveyor claims one side of a lap (lap index, side, walking from the end it started at).
+    struct SurveyClaim {
+        int32_t lap;
+        int32_t side;
+        bool reversed;
+        /// The waypoint walked to last, in walking order: the Surveyor never turns back on its side; what it skipped
+        /// waits for a later claim (mock m-b16a-w0: back and forth along a side for a blocked waypoint).
+        int32_t next{0};
+    };
+    Point m_survey_center{-1, -1};
+    std::map<uint32_t, SurveyClaim> m_survey_claims;
+    /// How often a Surveyor was sent to a waypoint or find it reaches this turn; after 4 it is given up (mock
+    /// m-b16a-w0: sent between two waypoints for 20 turns, one of them never finished).
+    std::map<int32_t, int32_t> m_survey_attempts;
+    bool IsSurveyWaypointPending(Point waypoint) const;
+    /// Where Surveyors were lost and when: their stretch of lap is kept for later for 30 turns.
+    std::vector<std::pair<Point, int32_t>> m_survey_losses;
+    /// The turn a Constructor last saved up for a mine: factories and Engineers leave the base stock to it.
+    int32_t m_mine_saving_turn{-100};
+    /// Enemy long range units (Rocket Launcher, Missile Crawler, Missile Cruiser, Assault Gun) were seen: the long
+    /// range places get Missile Crawlers, builders keep out of their reach.
+    bool m_enemy_long_range_seen{false};
+    /// Where ground attacks on the team came from and when, for the threat axes (40 turns).
+    std::vector<std::pair<Point, int32_t>> m_threat_hits;
+    std::vector<std::pair<double, double>> GetThreatAxes(Point center, int32_t extent) const;
+    std::vector<Point> GetOwnBuildingSites(ResourceID unit_type) const;
+    bool InLongRangeReach(Point cell) const;
+    int32_t GetLongRangeDefenseTarget() const;
+    bool IsLongRangeDefenseWanted() const;
+    bool GetSurveyCenter(Point& center);
+    std::vector<Point> GetSurveyWaypoints(Point center, int32_t lap, int32_t side) const;
+    bool IsSurveyWaypointOpen(Point waypoint) const;
+    bool IsSurveyLossZone(Point cell) const;
+    int32_t FindSurveyTarget(UnitInfo* unit, Point waypoint, Point& target) const;
+    bool HasOpenSurveyWork();
+    void LogSurvey() const;
     /// The straight way from one cell to another crosses a death zone or the reach of an enemy that fired on the last
     /// turns.
     bool IsScoutRouteUnsafe(Point from, Point to) const;
