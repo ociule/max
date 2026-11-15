@@ -3,6 +3,44 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-15: bundle18 (spotters for the long range: Radars over the defenses, Scanners for the groups; walled-in builders)
+
+Why (jb17-long200, 200 turns, wiped out on 195/134/150): Ground Attack Planes were the first source of damage after
+turn 90 on all 3 worlds (about 1900/930/920), Missile Cruisers the second on worlds 0 and 9. The game's unit table
+(SC_ATTRI) shows why the defenses did not answer: every turret sees 4 cells and fires 6 to 11 (Anti Aircraft 8,
+Missile Launcher 11), and fires only at what the team sees. World 3 had no Radar all game: 54 plane strikes inside
+Anti Aircraft range, 2 shots back; world 0, Radars over every turret from turn 100: 33 shots. A Scout sees 9, a Missile
+Crawler fires 10: only a Scanner (14), an AWAC (12) or a Radar (18) spots for it. The user, 2026-11-15: "this is a
+must, otherwise the long range is just wasted. even expeditionary task groups must bring a spotter with scan range
+equal or greater than the long range attacker". Also: a Constructor on world 9 stood walled in by five buildings
+from turn 44 to 131 and gave up 14 sites, each after a full walk allowance.
+
+- **Spotter Radar**: once a defense that fires farther than it sees (Anti Aircraft, Missile Launcher, Artillery, Gun
+  Turret) stands or is ordered with no Radar within 18 less its range, an Engineer or Constructor builds a Radar by
+  script, before more air defense, inside the base where it sees around the most such defenses; it skips the edge
+  Radar's gates (two free Engineers, the threatened edge), up to 4 Radars beyond the edge Radars' 4. An Engineer
+  carrying too little loads first.
+- **Scanners for the groups**: a Heavy Vehicle Plant makes a Scanner by script, before more long range units, for
+  each group (Defend, Raid) with a unit that fires farther than a Scout sees. It stands among those units; in a
+  charge, between them and the target, out of the target's reach; with the Raid group, 2 cells ahead of it.
+- **The rule as a gate**: a charge member that fires farther than the group's spotters and members see holds back
+  (the Scanner goes along when there is one); the Raid group does not set out until its spotters see as far as its
+  longest range; a full Raid group without a spotter gets a Scout by script.
+- **Walled-in builders**: a site may not take the last way out of an own unit standing within 2 cells of it. A walk
+  that does not come closer for 2 turns ends ("walled in" when no cell around is free); one that comes closer goes on
+  up to twice the estimate.
+- Measures (`tools/jev_measures.py`): plane strikes, those inside Anti Aircraft range and the shots back; a spotting
+  line every 20 turns (defenses no Radar sees around, group members no spotter covers); spotter script counts; why
+  sites were given up.
+
+Mock m-b18 (worlds 0/3/9/6, 120 turns): no falsified game; spotter Radars ordered 3/6/2/2, at turn 101 no defense
+without a Radar around it and no Defend group member firing farther than its spotters see (Scanner, 14); sites
+given up for no progress in 2 turns 9/4/1/2.
+
+Loop b18 (`runs/b18-loop.md`), paid jb18-120 ($0.019): **KEEP** against jb17c-120. Means at turn 120: units ratio
+0.57 (0.51), worth ratio 0.74 (0.54), kills per unit lost after 90 1.14 (0.97), unanswered damage 60% (65%); points
+214/324/306 (112/72/218), no world eliminated. Committed; jb18-120 is the baseline.
+
 ## 2026-11-15: bundle17 (group charge, no stay under fire, far-mine air cover, Eco-sphere pacing, the loop tools)
 
 Why (j16-j18, DEFENSE-LOOP-PLAN.md slices 3, 4 and 7): after turn 90 Jev killed 0.3-0.7 units per unit lost and
@@ -66,6 +104,12 @@ factories, at faster rows, instead of Eco-spheres. After it: the give-up log lin
 walk too long). The user relaxed the gate's points floor to 50% ("we must teach Jev to defend, that's more important"):
 re-gated, **KEEP** (better: units ratio, kills per unit lost, unanswered damage). Committed as bundle 17; jb17c-120 is
 the new baseline.
+
+200-turn confirmation jb17-long200 (exe bundle17, 2 games at a time, $0.042): **fails the pass rule**, wiped out on
+turns 195/134/150 (j16-b15: 157/175/165). World 0 held longest yet (at turn 140 units 20/28 against classic, worth
+0.81; 321 points lost with the base); worlds 3 and 9 fell earlier than j16. Kills per unit lost after turn 90
+0.55/0.56/1.17. Sites given up, with the new reasons: mostly "the walk took more than 3-6 turns" (Connectors 11,
+Mining Stations 7, Heavy Vehicle Plants 4, AA 4, Eco-spheres 2), a few taken by own Engineers.
 
 ## 2026-11-15: bundle16 (Surveyor laps, mine saving holds the factories, Missile Launchers and Crawlers by script)
 

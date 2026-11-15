@@ -62,6 +62,8 @@ static constexpr uint64_t JevAi_AnswerTimeout = 15000;
 static constexpr uint64_t JevAi_UnitTimeout = 30000;
 /// Scouts lost before Scout production stops being scripted (mock m-b9-w3: the screen was lost and replaced 13 times).
 static constexpr int32_t JevAi_ScriptedScoutLosses = 3;
+/// Scanners lost before the long range spotter is no longer replaced without end.
+static constexpr int32_t JevAi_ScannerLosses = 4;
 /// Scouts lost before Scouts are no longer offered at all (the user: they may still be useful, 24).
 static constexpr int32_t JevAi_OfferedScoutLosses = 24;
 /// Unexplained Scout losses within this many cells that make an area Scouts avoid (the user: 3).
@@ -77,6 +79,8 @@ static constexpr int32_t JevAi_SiteWalkTurns = 3;
 /// to 6 Ground Attack Planes struck in one turn, one turret shot down 14 planes in 3 games)
 static constexpr int32_t JevAi_MaxAntiAirTurrets = 10;
 static constexpr int32_t JevAi_MaxRadars = 4;
+/// Radars over the base's defenses beyond JevAi_MaxRadars: turrets see 4 cells and fire 6 to 11.
+static constexpr int32_t JevAi_SpotterRadars = 4;
 
 /// Air defense before any plane is seen: two Anti Aircraft turrets over the Eco-spheres from this turn on; 0 turns it
 /// off (the user, 2026-11-15, "ok go" to the proposal; j14/j15-long200: planes in all 6 games on turns 80 to 100, in
@@ -166,6 +170,9 @@ static nlohmann::ordered_json JevAi_PointData(Point point) { return {point.x + 1
 static int32_t JevAi_GetDistance(Point a, Point b) {
     return static_cast<int32_t>(SDL_sqrt(Access_GetSquaredDistance(a, b)));
 }
+
+/// The cell `cells` steps from `from` toward `toward`, no farther than `toward`.
+static Point JevAi_Ahead(Point from, Point toward, int32_t cells);
 
 /// Surveyor laps: 1, 5, 9, ... 33 cells from the survey center; the first six (out to 21) before the outer ones.
 static constexpr int32_t JevAi_SurveyLaps = 9;
@@ -828,6 +835,24 @@ bool JevAi::LeavesExits(ResourceID unit_type, Point site) const {
     // the builder steps out of the finished building
     if (count_exits(site, size) == 0) {
         return false;
+    }
+
+    // an own unit standing near the site keeps its way out into open ground (jb17-long200 world 9: a Constructor at
+    // [76,42] walled in by a Power Station, a Missile Launcher, an Eco-sphere and two Mining Stations from turn 44,
+    // 14 sites given up). Builders at work stand on their own site and step out of it, checked below.
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+         it != it_end; ++it) {
+        const Point at((*it).grid_x, (*it).grid_y);
+
+        if ((*it).team != m_team || (*it).hits == 0 || !((*it).flags & MOBILE_LAND_UNIT) ||
+            (*it).GetOrder() == ORDER_IDLE || (*it).GetOrder() == ORDER_BUILD || in_site(at) ||
+            at.x < site.x - 2 || at.x > site.x + size + 1 || at.y < site.y - 2 || at.y > site.y + size + 1) {
+            continue;
+        }
+
+        if (count_exits(at, 1) == 0 && count_exits(at, 1, false) > 0) {
+            return false;
+        }
     }
 
     // factories, and buildings being built, whose exits this site would take
@@ -2094,6 +2119,227 @@ bool JevAi::FindRadarSite(UnitInfo* builder, Point& site, int32_t& gain) const {
     return best_score != INT64_MIN && gain > 0 && (radars.empty() || gain * 4 >= scan * scan / 2);
 }
 
+static int32_t JevAi_GetTypeScan(uint16_t team, ResourceID unit_type) {
+    return UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[team], unit_type)->GetAttribute(ATTRIB_SCAN);
+}
+
+static int32_t JevAi_GetTypeRange(uint16_t team, ResourceID unit_type) {
+    return UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[team], unit_type)->GetAttribute(ATTRIB_RANGE);
+}
+
+std::vector<std::pair<Point, int32_t>> JevAi::GetUnspottedDefenses() const {
+    // a defense fires only at what the team sees, and every turret sees 4 cells while it fires 6 to 11: the base's
+    // spotter is the Radar, which sees 18, around a defense when within its scan less the defense's range (jb17-long200
+    // world 3: no Radar all game, 54 plane strikes inside Anti Aircraft range answered with 2 shots; world 0, Radars
+    // over every turret from turn 100: 33 shots). Each with the distance a Radar must stand within.
+    const int32_t radar_scan = JevAi_GetTypeScan(m_team, RADAR);
+    const std::vector<Point> radars = GetOwnBuildingSites(RADAR);
+    std::vector<std::pair<Point, int32_t>> result;
+
+    for (const ResourceID unit_type : {ANTIAIR, ANTIMSSL, ARTYTRRT, GUNTURRT}) {
+        const int32_t range = JevAi_GetTypeRange(m_team, unit_type);
+
+        if (range <= JevAi_GetTypeScan(m_team, unit_type)) {
+            continue;
+        }
+
+        const int32_t within = std::max(0, radar_scan - range);
+
+        for (const Point at : GetOwnBuildingSites(unit_type)) {
+            if (std::none_of(radars.begin(), radars.end(),
+                             [at, within](Point radar) { return JevAi_GetDistance(radar, at) <= within; })) {
+                result.push_back({at, within});
+            }
+        }
+    }
+
+    return result;
+}
+
+bool JevAi::FindSpotterRadarSite(UnitInfo* builder, Point& site, int32_t& covers) const {
+    // a Radar inside the base where it sees around the most unspotted defenses: from the middle 18 cells reach the
+    // edge, and the edge toward the enemy is where Radars were lost (jb17-long200 world 0: 4 Radars, 2 left at 180)
+    const std::vector<std::pair<Point, int32_t>> unspotted = GetUnspottedDefenses();
+    const Point position(builder->grid_x, builder->grid_y);
+    Point center;
+    int32_t extent;
+
+    covers = 0;
+
+    if (unspotted.empty() || !GetBaseCenter(center, extent)) {
+        return false;
+    }
+
+    int64_t best_score = INT64_MIN;
+
+    for (int32_t x = center.x - extent - 2; x <= center.x + extent + 2; ++x) {
+        for (int32_t y = center.y - extent - 2; y <= center.y + extent + 2; ++y) {
+            const Point candidate(x, y);
+            const int32_t from_center = JevAi_GetDistance(center, candidate);
+
+            if (!JevAi_IsInsideMap(candidate) || from_center > extent + 2) {
+                continue;
+            }
+
+            const int32_t sees = static_cast<int32_t>(
+                std::count_if(unspotted.begin(), unspotted.end(), [candidate](const auto& defense) {
+                    return JevAi_GetDistance(candidate, defense.first) <= defense.second;
+                }));
+
+            if (sees == 0) {
+                continue;
+            }
+
+            const int64_t score =
+                static_cast<int64_t>(sees) * 1000 - from_center * 10 - JevAi_GetDistance(position, candidate);
+
+            // the costly checks only for a site that would win
+            if (score <= best_score || !JevAi_IsSiteFree(m_team, RADAR, candidate, builder) ||
+                IsFactoryExit(candidate) || CrossesLane(RADAR, candidate) ||
+                (JevAi_IsNetworked(RADAR) && !TouchesBase(RADAR, candidate)) ||
+                GetDanger(builder, candidate, nullptr) > 0 || InAttackerReach(builder, candidate) ||
+                !LeavesExits(RADAR, candidate)) {
+                continue;
+            }
+
+            best_score = score;
+            site = candidate;
+            covers = sees;
+        }
+    }
+
+    return best_score != INT64_MIN;
+}
+
+int32_t JevAi::GetScan(uint32_t unit_id) const {
+    UnitInfo* unit = unit_id != 0 ? FindTeamUnit(unit_id, true) : nullptr;
+
+    return unit ? unit->GetBaseValues()->GetAttribute(ATTRIB_SCAN) : 0;
+}
+
+int32_t JevAi::GetGroupSpotterScan(bool raid) const {
+    // what the group's spotters see: the Raid group's Scout and Scanner; the Defend group's screen, Scanner and
+    // interceptors
+    if (raid) {
+        return std::max(GetScan(m_raid_spotter), GetScan(m_raid_scanner));
+    }
+
+    int32_t scan = std::max(GetScan(m_defend_spotter), GetScan(m_defend_scanner));
+
+    for (const uint32_t id : m_interceptors) {
+        scan = std::max(scan, GetScan(id));
+    }
+
+    return scan;
+}
+
+bool JevAi::NeedsScanner(bool raid) const {
+    // a member that fires farther than a Scout sees: a Missile Crawler (10 against 9)
+    const int32_t scout_scan = JevAi_GetTypeScan(m_team, SCOUT);
+
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+         it != it_end; ++it) {
+        UnitInfo* unit = it->Get();
+
+        if (unit->team == m_team && unit->hits > 0 && (raid ? IsRaider(unit) : IsDefender(unit)) &&
+            unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE) > scout_scan) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void JevAi::AssignScanners() {
+    // the Scanners' roles: the Defend group's long range spotter first, then the Raid group's, the rest watch the base
+    std::vector<UnitInfo*> scanners;
+
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+         it != it_end; ++it) {
+        if ((*it).team == m_team && (*it).hits > 0 && (*it).GetUnitType() == SCANNER) {
+            scanners.push_back(it->Get());
+        }
+    }
+
+    const auto leave = [this, &scanners](uint32_t& id, bool needed) {
+        const bool alive = std::any_of(scanners.begin(), scanners.end(),
+                                       [id](UnitInfo* scanner) { return scanner->GetId() == id; });
+
+        if (id != 0 && (!alive || !needed)) {
+            const uint32_t left = id;
+
+            m_posts.erase(std::remove_if(m_posts.begin(), m_posts.end(),
+                                         [left](const auto& item) { return item.first == left; }),
+                          m_posts.end());
+            id = 0;
+        }
+    };
+
+    const bool defend_needs = NeedsScanner(false);
+    const bool raid_needs = m_raid_size > 0 && NeedsScanner(true);
+
+    leave(m_defend_scanner, defend_needs);
+    leave(m_raid_scanner, raid_needs);
+
+    for (uint32_t* role : {&m_defend_scanner, &m_raid_scanner}) {
+        if (*role != 0 || !(role == &m_defend_scanner ? defend_needs : raid_needs)) {
+            continue;
+        }
+
+        for (UnitInfo* scanner : scanners) {
+            const uint32_t id = scanner->GetId();
+
+            if (id == m_defend_scanner || id == m_raid_scanner) {
+                continue;
+            }
+
+            m_posts.erase(std::remove_if(m_posts.begin(), m_posts.end(),
+                                         [id](const auto& item) { return item.first == id; }),
+                          m_posts.end());
+            *role = id;
+
+            SDL_Log("Jev %s: %s joins the %s group as its long range spotter: its units fire farther than a Scout sees.",
+                    GetTeamName(), JevAi_GetUnitName(scanner).c_str(), role == &m_defend_scanner ? "Defend" : "Raid");
+
+            break;
+        }
+    }
+}
+
+void JevAi::LogSpotting() const {
+    // the loop's measure of the spotter rule: defenses no Radar sees around, group members no spotter covers
+    int32_t defenses = 0;
+
+    for (const ResourceID unit_type : {ANTIAIR, ANTIMSSL, ARTYTRRT, GUNTURRT}) {
+        if (JevAi_GetTypeRange(m_team, unit_type) > JevAi_GetTypeScan(m_team, unit_type)) {
+            defenses += static_cast<int32_t>(GetOwnBuildingSites(unit_type).size());
+        }
+    }
+
+    int32_t blind[2] = {0, 0};
+    int32_t ranged[2] = {0, 0};
+
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+         it != it_end; ++it) {
+        UnitInfo* unit = it->Get();
+
+        for (const bool raid : {false, true}) {
+            const int32_t range = unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE);
+
+            if (unit->team == m_team && unit->hits > 0 && (raid ? IsRaider(unit) : IsDefender(unit)) &&
+                range > unit->GetBaseValues()->GetAttribute(ATTRIB_SCAN)) {
+                ++ranged[raid];
+                blind[raid] += range > GetGroupSpotterScan(raid);
+            }
+        }
+    }
+
+    SDL_Log("Jev %s: spotting: %d of %d defenses that fire farther than they see have no Radar around them; Defend "
+            "group: %d of %d such units fire farther than its spotters see (%d); Raid group: %d of %d (%d).",
+            GetTeamName(), static_cast<int32_t>(GetUnspottedDefenses().size()), defenses, blind[0], ranged[0],
+            GetGroupSpotterScan(false), blind[1], ranged[1], GetGroupSpotterScan(true));
+}
+
 bool JevAi::FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) const {
     const int32_t size = JevAi_GetSize(unit_type);
     const Point position(builder->grid_x, builder->grid_y);
@@ -3320,6 +3566,7 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
     Cargo base_stock;
     Cargo base_capacity;
     int32_t radar_gain = 0;
+    int32_t spotter_radar_covers = 0;
 
     if (Complex* complex = GetEconomyComplex()) {
         spare_power = complex->power;
@@ -3537,9 +3784,15 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             // Attack Plane was seen when it struck, 8 to 30 cells from them)
             // and only while two other Engineers are free for the air defense (j15-b14-long200 world 0: one of three
             // Engineers walked to a Radar 9 turns away the turn before the first plane was seen)
-            if (factories == 0 || CountOwnUnits(RADAR) + CountPendingSites(RADAR) >= JevAi_MaxRadars ||
-                (builder->GetUnitType() == ENGINEER && CountFreeEngineers(builder) < 2) ||
-                !FindRadarSite(builder, found_site, radar_gain)) {
+            // first the spotter: a Radar inside the base where defenses fire farther than anything sees, whatever the
+            // Engineers do (jb17-long200 world 3: 0 to 2 free Engineers, no Radar all game, the Anti Aircraft blind)
+            if (factories > 0 && CountOwnUnits(RADAR) + CountPendingSites(RADAR) < JevAi_MaxRadars + JevAi_SpotterRadars &&
+                FindSpotterRadarSite(builder, found_site, spotter_radar_covers)) {
+                radar_gain = 0;
+
+            } else if (factories == 0 || CountOwnUnits(RADAR) + CountPendingSites(RADAR) >= JevAi_MaxRadars ||
+                       (builder->GetUnitType() == ENGINEER && CountFreeEngineers(builder) < 2) ||
+                       !FindRadarSite(builder, found_site, radar_gain)) {
                 continue;
             }
 
@@ -3841,7 +4094,13 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 score += 10;
             }
 
-            if (unit_type == RADAR) {
+            if (unit_type == RADAR && spotter_radar_covers > 0) {
+                facts += ", inside your base where it sees around " + std::to_string(spotter_radar_covers) +
+                         " of your defenses that fire farther than they see: a defense fires only at what your "
+                         "units and Radars see";
+                data["radar_spots_defenses"] = spotter_radar_covers;
+
+            } else if (unit_type == RADAR) {
                 facts += ", on the edge of your base where no other Radar sees, it watches " +
                          std::to_string(radar_gain) + " more cells around the base";
                 data["radar_watches_more_cells"] = radar_gain;
@@ -3894,6 +4153,9 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
 
             } else if (unit_type == GREENHSE && !HasOrBuilds(GREENHSE) && HasOrBuilds(LANDPLT)) {
                 m_options.back().script = "the first Eco-sphere";
+
+            } else if (unit_type == RADAR && spotter_radar_covers > 0) {
+                m_options.back().script = "the defenses cannot see what they can hit";
 
             } else if (unit_type == RADAR && HasOrBuilds(GREENHSE)) {
                 m_options.back().script = "part of the base's edge has no radar cover";
@@ -4227,6 +4489,12 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
             } else {
                 place = ", the Raid group's spotter: it goes with the group and sees ahead of it, the group has none";
                 place_data = {{"group", "raid_spotter"}, {"has", 0}, {"size", 1}};
+
+                // the Raid group does not set out without it (the user, 2026-11-15)
+                if (m_raid_size > 0 && raiders >= m_raid_size && m_raid_spotter == 0 &&
+                    m_lost_by_type[SCOUT] < JevAi_ScriptedScoutLosses) {
+                    script = "the Raid group waits for its spotter";
+                }
             }
 
         } else if (unit_type == REPAIR || unit_type == SPLYTRCK) {
@@ -4324,6 +4592,32 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
             } else if (constructors == 1) {
                 script = "the team has only one Constructor";
             }
+
+        } else if (unit_type == SCANNER) {
+            // a spotter for each group with units that fire farther than a Scout sees, Missile Crawlers (the user,
+            // 2026-11-15: every long range group brings a spotter whose scan is at least its longest range)
+            int32_t scanners = CountOwnUnits(SCANNER);
+
+            for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
+                 it != it_end; ++it) {
+                scanners += (*it).team == m_team && (*it).hits > 0 && JevAi_IsFactory((*it).GetUnitType()) &&
+                            (*it).GetOrder() == ORDER_BUILD && (*it).GetOrderState() != ORDER_STATE_UNIT_READY &&
+                            (*it).GetBuildList().GetCount() > 0 && (*it).GetConstructedUnitType() == SCANNER;
+            }
+
+            const int32_t wanted = (NeedsScanner(false) ? 1 : 0) + (m_raid_size > 0 && NeedsScanner(true) ? 1 : 0);
+
+            if (scanners >= wanted || m_lost_by_type[SCANNER] >= JevAi_ScannerLosses) {
+                continue;
+            }
+
+            place = ", the long range spotter: your Missile Crawlers fire " +
+                    std::to_string(JevAi_GetTypeRange(m_team, MISSLLCH)) + " cells, a Scout sees " +
+                    std::to_string(JevAi_GetTypeScan(m_team, SCOUT)) + ", a Scanner " +
+                    std::to_string(JevAi_GetTypeScan(m_team, SCANNER)) + "; you have " + std::to_string(scanners) +
+                    " of " + std::to_string(wanted);
+            place_data = {{"group", "long_range_spotter"}, {"has", scanners}, {"size", wanted}};
+            script = "the long range units need a spotter that sees as far as they fire";
 
         } else {
             continue;
@@ -4855,6 +5149,54 @@ int32_t JevAi::ScriptScanner(UnitInfo* unit) {
 
     if (!GetBaseCenter(center, extent)) {
         return 0;
+    }
+
+    // a group's long range spotter stands among the units it spots for (the user, 2026-11-15): a Scanner sees 14, a
+    // Missile Crawler fires 10, so from among them it sees all they reach; in a charge, between them and the target,
+    // out of the target's reach
+    const bool raid_role = unit->GetId() == m_raid_scanner;
+
+    if (unit->GetId() != 0 && (raid_role || unit->GetId() == m_defend_scanner)) {
+        const int32_t scout_scan = JevAi_GetTypeScan(m_team, SCOUT);
+        int64_t sum_x = 0;
+        int64_t sum_y = 0;
+        int32_t count = 0;
+
+        for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+             it != it_end; ++it) {
+            UnitInfo* member = it->Get();
+
+            if (member->team == m_team && member->hits > 0 && (raid_role ? IsRaider(member) : IsDefender(member)) &&
+                member->GetBaseValues()->GetAttribute(ATTRIB_RANGE) > scout_scan) {
+                sum_x += member->grid_x;
+                sum_y += member->grid_y;
+                ++count;
+            }
+        }
+
+        if (count == 0) {
+            return 0;
+        }
+
+        Point anchor(static_cast<int32_t>(sum_x / count), static_cast<int32_t>(sum_y / count));
+        const char* role = raid_role ? "the Raid group's long range spotter" : "the Defend group's long range spotter";
+
+        if (!raid_role && m_charge.active &&
+            std::find(m_charge.spotters.begin(), m_charge.spotters.end(), unit->GetId()) != m_charge.spotters.end()) {
+            const int32_t length = JevAi_GetDistance(anchor, m_charge.at);
+            const int32_t keep_off = m_charge.target_range + 2;
+
+            if (length > keep_off) {
+                anchor = JevAi_Ahead(anchor, m_charge.at, std::min(length - keep_off, 4));
+            }
+
+            role = "the Defend group's charge spotter";
+
+        } else if (raid_role && m_raid_launched) {
+            anchor = JevAi_Ahead(anchor, m_raid_target, 2);
+        }
+
+        return ScriptToPost(unit, anchor, role);
     }
 
     GetEnemyDirection(origin);
@@ -5734,7 +6076,28 @@ void JevAi::AssignRaiders() {
     Point target;
     const bool has_target = FindRaidTarget(target);
 
-    if (!m_raid_launched && has_target && static_cast<int32_t>(m_raiders.size()) >= m_raid_size) {
+    // the Raid group sets out with a spotter that sees as far as its longest range (the user, 2026-11-15: even
+    // expeditionary task groups must bring one)
+    int32_t raid_range = 0;
+
+    for (const uint32_t id : m_raiders) {
+        if (UnitInfo* raider = FindTeamUnit(id, true)) {
+            raid_range = std::max(raid_range, raider->GetBaseValues()->GetAttribute(ATTRIB_RANGE));
+        }
+    }
+
+    const int32_t raid_scan = GetGroupSpotterScan(true);
+
+    if (!m_raid_launched && has_target && static_cast<int32_t>(m_raiders.size()) >= m_raid_size &&
+        raid_scan < raid_range) {
+        if (m_spotter_wait_logged != GameManager_TurnCounter && GameManager_TurnCounter % 5 == 0) {
+            m_spotter_wait_logged = GameManager_TurnCounter;
+
+            SDL_Log("Jev %s: the Raid group waits for a spotter: its units fire up to %d cells, its spotters see %d.",
+                    GetTeamName(), raid_range, raid_scan);
+        }
+
+    } else if (!m_raid_launched && has_target && static_cast<int32_t>(m_raiders.size()) >= m_raid_size) {
         m_raid_launched = true;
         m_raiders_at_launch = static_cast<int32_t>(m_raiders.size());
 
@@ -6878,6 +7241,27 @@ void JevAi::UpdateGroupCharge() {
         }
 
         group.push_back(unit);
+    }
+
+    // the spotter rule (the user, 2026-11-15: every long range group, expeditions too, brings a spotter whose scan is
+    // at least its longest range): a member that fires farther than the group's spotters and members see holds back
+    int32_t group_scan = GetGroupSpotterScan(false);
+
+    for (UnitInfo* unit : group) {
+        group_scan = std::max(group_scan, unit->GetBaseValues()->GetAttribute(ATTRIB_SCAN));
+    }
+
+    const size_t before_spotting = group.size();
+
+    group.erase(std::remove_if(group.begin(), group.end(),
+                               [group_scan](UnitInfo* unit) {
+                                   return unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE) > group_scan;
+                               }),
+                group.end());
+
+    const int32_t held_back = static_cast<int32_t>(before_spotting - group.size());
+
+    for (UnitInfo* unit : group) {
         group_range = std::max(group_range, unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE));
     }
 
@@ -7022,6 +7406,14 @@ void JevAi::UpdateGroupCharge() {
     }
 
     m_charge.members_at_start = m_charge.members.size();
+    m_charge.spotters.clear();
+
+    // the Scanner goes along when a member fires farther than a Scout sees
+    if (m_defend_scanner != 0 && std::any_of(group.begin(), group.end(), [this](UnitInfo* unit) {
+            return unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE) > JevAi_GetTypeScan(m_team, SCOUT);
+        })) {
+        m_charge.spotters.push_back(m_defend_scanner);
+    }
 
     SDL_Log("Jev %s: the Defend group charges the enemy %s at %s with %d units, %s: estimate over %d turns with %d of "
             "its units in reach, %d enemies covering it, target %s, gain %d, loss %d.",
@@ -7029,6 +7421,11 @@ void JevAi::UpdateGroupCharge() {
             static_cast<int32_t>(m_charge.members.size()), chosen_last_resort ? "a last resort" : "a fight it wins",
             chosen_fight.turns, chosen_fight.allies + 1, chosen_fight.enemies,
             chosen_fight.target_destroyed ? "destroyed" : "survives", chosen_fight.gain, chosen_fight.loss);
+
+    if (held_back > 0 || !m_charge.spotters.empty()) {
+        SDL_Log("Jev %s: the charge's spotters see %d cells: %d long range units hold back, %s.", GetTeamName(),
+                group_scan, held_back, m_charge.spotters.empty() ? "no Scanner goes along" : "the Scanner goes along");
+    }
 }
 
 bool JevAi::ScriptCharger() {
@@ -8298,7 +8695,7 @@ bool JevAi::ContinueToSite() {
         return false;
     }
 
-    const Site site = *entry;
+    Site site = *entry;
     const int32_t size = JevAi_GetSize(site.unit_type);
     const bool on_site = m_unit->grid_x >= site.site.x && m_unit->grid_x < site.site.x + size &&
                          m_unit->grid_y >= site.site.y && m_unit->grid_y < site.site.y + size;
@@ -8306,8 +8703,24 @@ bool JevAi::ContinueToSite() {
     m_sites.erase(entry);
 
     const bool site_free = JevAi_IsSiteFree(m_team, site.unit_type, site.site, &*m_unit);
+    // a walk that makes progress goes on up to twice the estimate; one that does not come closer for 2 turns ends:
+    // the builder is walled in or has no way there (jb17-long200: 13 walks given up on world 0 by Engineers 6 cells
+    // from their sites, 14 on world 9 by a Constructor that could not move)
+    const int32_t distance = JevAi_GetDistance(Point(m_unit->grid_x, m_unit->grid_y), site.site);
 
-    if (!site_free || GameManager_TurnCounter - site.turn > site.walk_turns) {
+    if (!on_site && site.last_distance >= 0 && distance >= site.last_distance) {
+        ++site.stalled_turns;
+
+    } else {
+        site.stalled_turns = 0;
+    }
+
+    site.last_distance = distance;
+
+    const bool stalled = !on_site && site.stalled_turns >= 2;
+    const bool too_long = !on_site && GameManager_TurnCounter - site.turn > 2 * site.walk_turns;
+
+    if (!site_free || stalled || too_long) {
         // why, for the loop's failure review (jb17c-120: 7 mine sites given up on world 0, 3 Heavy Vehicle Plant
         // sites on world 9, the Constructors' turns lost to Eco-spheres)
         std::string blocker;
@@ -8326,10 +8739,28 @@ bool JevAi::ContinueToSite() {
             }
         }
 
+        // walled in: no cell around the builder is free (buildings, not units)
+        bool walled_in = true;
+
+        for (const Point cell : JevAi_GetOutline(Point(m_unit->grid_x, m_unit->grid_y), 1)) {
+            walled_in = walled_in && !(JevAi_IsInsideMap(cell) && JevAi_IsOpenCell(m_team, cell));
+        }
+
+        std::string reason;
+
+        if (!site_free) {
+            reason = "the site is taken" + (blocker.empty() ? std::string() : " by " + blocker);
+
+        } else if (stalled) {
+            reason = std::string("it has not come closer for 2 turns, ") + std::to_string(distance) + " cells away" +
+                     (walled_in ? ", it is walled in" : "");
+
+        } else {
+            reason = "the walk took more than " + std::to_string(2 * site.walk_turns) + " turns";
+        }
+
         SDL_Log("Jev %s: %s gives up the %s site at %s: %s.", GetTeamName(), JevAi_GetUnitName(&*m_unit).c_str(),
-                JevAi_GetTypeName(site.unit_type).c_str(), JevAi_FormatPoint(site.site).c_str(),
-                !site_free ? ("the site is taken" + (blocker.empty() ? std::string() : " by " + blocker)).c_str()
-                           : ("the walk took more than " + std::to_string(site.walk_turns) + " turns").c_str());
+                JevAi_GetTypeName(site.unit_type).c_str(), JevAi_FormatPoint(site.site).c_str(), reason.c_str());
 
         m_given_up_sites.push_back({site.site, GameManager_TurnCounter});
 
@@ -8473,7 +8904,8 @@ void JevAi::Apply(const std::string& answer) {
                     JevAi_SiteWalkTurns;
 
                 m_sites.push_back({m_unit->GetId(), option->unit_type, option->destination, GameManager_TurnCounter,
-                                   walk_turns, option->build_rate});
+                                   walk_turns, option->build_rate,
+                                   JevAi_GetDistance(Point(m_unit->grid_x, m_unit->grid_y), option->destination), 0});
 
                 WalkToSite(option->unit_type, option->destination, option->build_rate);
             }
@@ -8624,6 +9056,8 @@ void JevAi::BeginTurn() {
         m_interceptors.clear();
         m_defend_spotter = 0;
         m_raid_spotter = 0;
+        m_defend_scanner = 0;
+        m_raid_scanner = 0;
         m_raiders.clear();
         m_raid_size = 2;
         m_raid_launched = false;
@@ -8743,6 +9177,7 @@ void JevAi::BeginTurn() {
     RememberEnemies();
     AssignInterceptors();
     AssignRaiders();
+    AssignScanners();
     SpendGold();
     CheckCommandTriggers();
 
@@ -8975,6 +9410,7 @@ void JevAi::BeginTurn() {
         SDL_Log("Jev %s: air defense: cover distance %d, %d turrets, %d free Engineers, %d buildings short of cover%s.",
                 GetTeamName(), GetAirCoverDistance(), CountAntiAirTurrets(), CountFreeEngineers(nullptr),
                 CountUncoveredAirTargets(), IsEarlyAirDefense() ? ", early air defense due" : "");
+        LogSpotting();
     }
 }
 
@@ -9212,8 +9648,9 @@ bool JevAi::CheckEndTurn() {
 
                 } else {
                     // moves can wait for a path or for a unit in the way; keep going next turn
-                    SDL_Log("Jev %s: %s is on its way to the %s site.", GetTeamName(),
-                            JevAi_GetUnitName(&*m_unit).c_str(), JevAi_GetTypeName(m_pending_build.unit_type).c_str());
+                    SDL_Log("Jev %s: %s is on its way to the %s site, %d cells left.", GetTeamName(),
+                            JevAi_GetUnitName(&*m_unit).c_str(), JevAi_GetTypeName(m_pending_build.unit_type).c_str(),
+                            JevAi_GetDistance(Point(m_unit->grid_x, m_unit->grid_y), m_pending_build.destination));
                 }
 
                 FinishUnit();
@@ -9438,6 +9875,15 @@ bool JevAi::CheckEndTurn() {
                             scripted = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
                                 return option.script == "the base has no Surveyor" ||
                                        option.script == "the base keeps 2 Surveyors";
+                            });
+                        }
+
+                        // the long range spotter before more long range units: without it they fire only at what
+                        // the team happens to see (the user, 2026-11-15)
+                        if (scripted == m_options.end()) {
+                            scripted = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
+                                return option.script == "the long range units need a spotter that sees as far as "
+                                                        "they fire";
                             });
                         }
 
@@ -9805,6 +10251,54 @@ bool JevAi::CheckEndTurn() {
             // pays for: the first plane seen is often the one that strikes (j14-long200 worlds 3 and 9)
             // before any plane is seen, two over the Eco-spheres from JevAi_EarlyAntiAirTurn on (j14/j15-long200: in 3
             // of 6 games the first plane seen struck that turn or the next)
+            // the defenses' spotter before more of them: a turret sees 4 cells and fires at what the team sees (the user,
+            // 2026-11-15: a spotter whose scan is at least the long range; jb17-long200 world 3: 5 Anti Aircraft, no
+            // Radar, 54 plane strikes inside their range answered with 2 shots), and only once one stands to spot for
+            if (JevAi_IsBuilder(m_unit->GetUnitType()) && !GetUnspottedDefenses().empty()) {
+                auto radar = m_options.end();
+
+                for (auto option = m_options.begin(); option != m_options.end(); ++option) {
+                    if (option->action == Action::BUILD && option->unit_type == RADAR &&
+                        option->data.contains("radar_spots_defenses") &&
+                        (radar == m_options.end() ||
+                         (option->destination == radar->destination && option->build_rate > radar->build_rate))) {
+                        radar = option;
+                    }
+                }
+
+                if (radar != m_options.end()) {
+                    const Option chosen = *radar;
+
+                    ApplyScripted(chosen, "the defenses cannot see what they can hit");
+
+                    return true;
+                }
+
+                // an Engineer carrying too little loads up first, as for an Anti Aircraft turret
+                const int32_t radar_cost =
+                    BuildMenu_GetTurnsToBuild(RADAR, m_team) * Cargo_GetRawConsumptionRate(m_unit->GetUnitType(), 1);
+
+                if (m_unit->GetUnitType() == ENGINEER && m_unit->storage < radar_cost) {
+                    auto load = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
+                        return option.data.value("action", "") == "refill";
+                    });
+
+                    if (load == m_options.end()) {
+                        load = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
+                            return option.data.value("action", "") == "go_refill";
+                        });
+                    }
+
+                    if (load != m_options.end()) {
+                        const Option chosen = *load;
+
+                        ApplyScripted(chosen, "loads raw materials for a Radar over the defenses");
+
+                        return true;
+                    }
+                }
+            }
+
             if (JevAi_IsBuilder(m_unit->GetUnitType()) && IsAirDefenseWanted()) {
                 auto turret = m_options.end();
 

@@ -75,7 +75,7 @@ def main():
     parser.add_argument('--turns', type=int, default=120)
     parser.add_argument('--expect', action='append', default=[], help='log text a new script prints')
     parser.add_argument('--paid', action='store_true', help='also run the paid batch (the user approved it)')
-    parser.add_argument('--baseline', default='j18-b16-120', help='paid batch label to gate against')
+    parser.add_argument('--baseline', default='jb18-120', help='paid batch label to gate against')
     parser.add_argument('--skip-mock', action='store_true')
     parser.add_argument('--parallel', default='auto', help='games at the same time: 1, 2, 3 or auto (by load)')
     args = parser.parse_args()

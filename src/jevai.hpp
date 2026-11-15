@@ -76,6 +76,11 @@ class JevAi final : public NoneAi {
         int32_t turn;
         int32_t walk_turns;
         int32_t build_rate;
+        /// The builder's distance to the site when last checked, and the turns it has not come closer: a builder that
+        /// does not move is walled in or has no path (jb17-long200 world 9: a Constructor walled in by four buildings
+        /// gave up 14 sites from turn 44 to 131).
+        int32_t last_distance{-1};
+        int32_t stalled_turns{0};
     };
 
     /// The outcome of a charge as EstimateFight sees it; gain and loss in materials (UnitInfo::GetNormalRateBuildCost).
@@ -192,6 +197,12 @@ class JevAi final : public NoneAi {
     /// of its posts, and the Raid group's spotter, which goes with the group.
     uint32_t m_defend_spotter{0};
     uint32_t m_raid_spotter{0};
+    /// Scanners (scan 14) that spot for a group's units that fire farther than a Scout sees (scan 9), Missile Crawlers
+    /// at 10 (the user, 2026-11-15: every long range group, expeditions too, brings a spotter whose scan is at least its
+    /// longest range; otherwise the long range is wasted). 0: none.
+    uint32_t m_defend_scanner{0};
+    uint32_t m_raid_scanner{0};
+    int32_t m_spotter_wait_logged{-1};
     /// The Raid group: combat units beyond the Defend group's size that go for the enemy's Eco-spheres, mines and
     /// builders where no defenses cover them, together, one waypoint a turn.
     int32_t m_raid_size{2};
@@ -357,6 +368,8 @@ class JevAi final : public NoneAi {
         bool last_resort{false};
         std::vector<uint32_t> members;
         size_t members_at_start{0};
+        /// unarmed spotters that go with the charge so that its long range members see what they can hit
+        std::vector<uint32_t> spotters;
     };
     GroupCharge m_charge;
     void UpdateGroupCharge();
@@ -407,6 +420,17 @@ class JevAi final : public NoneAi {
     bool TouchesBase(ResourceID unit_type, Point site) const;
     int32_t CountPendingSites(ResourceID unit_type) const;
     bool FindRadarSite(UnitInfo* builder, Point& site, int32_t& gain) const;
+    /// Own defenses that fire farther than they see, standing or being built, that no Radar sees around (scan less
+    /// their range); the base's spotter is the Radar (jb17-long200 world 3: no Radar, 54 plane strikes inside Anti
+    /// Aircraft range, 2 shots back).
+    std::vector<std::pair<Point, int32_t>> GetUnspottedDefenses() const;
+    bool FindSpotterRadarSite(UnitInfo* builder, Point& site, int32_t& covers) const;
+    /// The longest scan among a group's units and its spotters; a member firing farther waits for a spotter.
+    int32_t GetScan(uint32_t unit_id) const;
+    int32_t GetGroupSpotterScan(bool raid) const;
+    bool NeedsScanner(bool raid) const;
+    void AssignScanners();
+    void LogSpotting() const;
     bool FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) const;
     bool LeavesExits(ResourceID unit_type, Point site) const;
     int32_t GetAirCoverDistance() const;

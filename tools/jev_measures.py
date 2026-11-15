@@ -14,6 +14,8 @@ The measures of DEFENSE-LOOP-PLAN.md ("Measures"), next to rank, points and wort
 - planes destroyed by the team's air defense, Anti Aircraft turrets lost and to what;
 - builders (Engineers, Constructors) lost within 6 cells of the team's buildings;
 - Eco-spheres working at those turns and the points lost with destroyed ones;
+- air: plane strikes, those inside Anti Aircraft range, Anti Aircraft shots at planes; the spotter rule's log
+  (Radars over the defenses, Scanners for the long range units) and why builders gave up sites;
 - surveying: rich raw cells known (survey lines) and the map's rich sites within 24 cells surveyed by turn 50
   (mine ground lines).
 
@@ -43,6 +45,18 @@ HIT = re.compile(r'Hit: (\w+) (.+?) at \[(\d+),(\d+)\] range (\d+) -> (\w+) (.+?
                  r'(\d+) hits left, distance (\d+), (target can fire back|target outranged or wrong target type)')
 TURN = re.compile(r'Jev red: turn (\d+), (\d+) units, buildings: (.*?); base raw (-?\d+)')
 LOST = re.compile(r'Jev red: lost (.+?) at \[(\d+),(\d+)\]')
+PLANE_STRIKE = re.compile(r'Hit: green (?:Ground Attack Plane|Bomber|Fighter) at \[(\d+),(\d+)\]')
+AA_SHOT = re.compile(r'Hit: red (?:Mobile )?Anti Aircraft at .*? -> green (?:Ground Attack Plane|Bomber|Fighter|AWAC|Air '
+                     r'Transport) ')
+AA_AT = re.compile(r'Anti Aircraft \([^)]*? at \[(\d+),(\d+)\]')
+AA_RANGE = 8
+SPOTTER_EVENTS = {
+    'spotter Radars ordered': 'the defenses cannot see what they can hit',
+    'Scanners ordered': 'the long range units need a spotter that sees as far as they fire',
+    'Scanner joins a group': 'as its long range spotter',
+    'charges with a spotter note': "the charge's spotters see",
+    'Raid waits for a spotter': 'the Raid group waits for a spotter',
+}
 SITE = re.compile(r'\[(\d+),(\d+)\] raw (\d+) fuel \d+ \d+ cells from a building (surveyed|not surveyed)')
 
 
@@ -106,6 +120,13 @@ def measure(folder):
     charges = collections.Counter()
     mine_cut_turns = set()
     eco_waits = 0
+    anti_air_at = []
+    plane_strikes = 0
+    plane_strikes_in_aa_range = 0
+    aa_shots_at_planes = 0
+    spotting = None
+    spotter_events = collections.Counter()
+    give_ups = collections.Counter()
     log = folder / 'game.log'
     lines = log.read_text(errors='replace').splitlines() if log.exists() else []
     for line in lines:
@@ -114,6 +135,7 @@ def measure(folder):
             turn = int(m.group(1))
             text = m.group(3)
             buildings = [(int(x), int(y)) for x, y in re.findall(r'at \[(\d+),(\d+)\] complex', text)]
+            anti_air_at = [(int(x), int(y)) for x, y in AA_AT.findall(text)]
             if turn in TURNS:
                 mines = re.findall(r'\[mining raw (\d+)/', text)
                 jev_at[turn] = {
@@ -126,6 +148,13 @@ def measure(folder):
         m = re.match(r'Command line: (?:Game over on turn|Turn) (\d+)', line)
         if m:
             turn = int(m.group(1))
+        m = PLANE_STRIKE.match(line)
+        if m:
+            x, y = int(m.group(1)), int(m.group(2))
+            plane_strikes += 1
+            plane_strikes_in_aa_range += any((x - ax) ** 2 + (y - ay) ** 2 <= AA_RANGE ** 2 for ax, ay in anti_air_at)
+        if AA_SHOT.match(line):
+            aa_shots_at_planes += 1
         m = HIT.match(line)
         if m:
             attacker_team, attacker, target_team, target = m.group(1), m.group(2), m.group(6), m.group(7)
@@ -166,6 +195,15 @@ def measure(folder):
             mine_cut_turns.add(turn)
         if 'a new Eco-sphere waits' in line:
             eco_waits += 1
+        if 'spotting: ' in line:
+            spotting = f'turn {turn}: ' + line.split('spotting: ', 1)[1]
+        for name, text in SPOTTER_EVENTS.items():
+            spotter_events[name] += text in line and 'chose' not in line
+        m = re.search(r' gives up the .*? site at \[\d+,\d+\]: (.*)\.$', line)
+        if m:
+            reason = m.group(1)
+            give_ups['walled in' if 'walled in' in reason else 'no progress for 2 turns' if 'come closer' in reason
+                     else 'site taken' if reason.startswith('the site is taken') else 'walk too long'] += 1
         m = re.search(r'survey: center .*?, (\d+) rich raw cells known', line)
         if m:
             rich_known = int(m.group(1))
@@ -201,6 +239,12 @@ def measure(folder):
     result['charges'] = dict(charges)
     result['mine_cut_turns'] = len(mine_cut_turns)
     result['eco_waits'] = eco_waits
+    result['plane_strikes'] = plane_strikes
+    result['plane_strikes_in_aa_range'] = plane_strikes_in_aa_range
+    result['aa_shots_at_planes'] = aa_shots_at_planes
+    result['spotting'] = spotting
+    result['spotter_events'] = {k: v for k, v in spotter_events.items() if v}
+    result['give_ups'] = dict(give_ups)
     # "stay" answers by military units in danger, from Jev's answers
     stays_in_danger = 0
     questions = folder / 'questions.jsonl'
@@ -257,6 +301,10 @@ def show(results):
               f" {r['rich_sites_surveyed_by_50']}")
         print(f"   group charges: {r['charges'] or 'none'}; 'stay' answers in danger {r['stays_in_danger']}; turns a mine "
               f"waited for its connectors {r['mine_cut_turns']}; Eco-spheres held for the army {r['eco_waits']}")
+        print(f"   air: plane strikes {r['plane_strikes']}, of them inside Anti Aircraft range {r['plane_strikes_in_aa_range']}"
+              f", Anti Aircraft shots at planes {r['aa_shots_at_planes']}")
+        print(f"   spotting: {r['spotting'] or 'not logged'}; spotter scripts {r['spotter_events'] or 'none'}")
+        print(f"   sites given up: {r['give_ups'] or 'none'}")
 
 
 def main():
