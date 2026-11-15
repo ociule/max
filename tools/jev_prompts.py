@@ -223,6 +223,10 @@ def render_build(o):
             m = o['base_mining']
             text += f", a station mines up to 16 per turn in all; your base mines raw {m['raw']} " \
                 f"fuel {m['fuel']} gold {m['gold']} per turn from {m['stations']} stations"
+        if 'raw_income' in o:
+            # bundle14: the effect in plain terms
+            text += f", it raises your raw materials income from {o['raw_income']['now']} to " \
+                f"{o['raw_income']['with_it']} per turn"
     else:
         if 'connectors_needed' in o:
             # across a lane of the base (bundle12)
@@ -258,6 +262,10 @@ def render_build(o):
             f"{cell(o['link']['mine_at'])} to your base; it works once joined"
     if 'coverage' in o:
         text += describe_coverage(o['coverage'])
+    if 'radar_watches_more_cells' in o:
+        # bundle14: Radars spread along the base's edge
+        text += ', on the edge of your base where no other Radar sees, it watches ' \
+            f"{o['radar_watches_more_cells']} more cells around the base"
     if 'storage' in o:
         st = o['storage']
         text += f", stores raw materials: your base holds {st['base_raw']} of {st['capacity']} and loses what it mines " \

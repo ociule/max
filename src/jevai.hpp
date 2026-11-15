@@ -209,6 +209,7 @@ class JevAi final : public NoneAi {
     bool m_enemy_seen{false};
     bool m_enemy_base_seen{false};
     bool m_enemy_air_seen{false};
+    bool m_survey_near_done{false};
     int32_t m_defenders_at_command{0};
     bool m_command_enemy_seen{false};
     bool m_command_enemy_base_seen{false};
@@ -313,6 +314,8 @@ class JevAi final : public NoneAi {
     /// killed them (mock m-b11-w0: a Missile Crawler 8 cells off the search route killed a Scout there on turns 57, 60
     /// and 63).
     std::vector<std::pair<Point, int32_t>> m_scout_losses;
+    /// Where builders were lost and when: Radar sites keep away (mock m-b15b-w9: 6 Engineers lost on Radar sites).
+    std::vector<std::pair<Point, int32_t>> m_builder_losses;
     /// The straight way from one cell to another crosses a death zone or the reach of an enemy that fired on the last
     /// turns.
     bool IsScoutRouteUnsafe(Point from, Point to) const;
@@ -341,9 +344,20 @@ class JevAi final : public NoneAi {
     void TagEconomyFix(Option& option, const EconomyOutlook& outlook) const;
     int32_t GetDistanceToOwnBuilder(Point point) const;
     bool TouchesBase(ResourceID unit_type, Point site) const;
+    int32_t CountPendingSites(ResourceID unit_type) const;
+    bool FindRadarSite(UnitInfo* builder, Point& site, int32_t& gain) const;
     bool FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) const;
     bool LeavesExits(ResourceID unit_type, Point site) const;
+    int32_t GetAirCoverDistance() const;
+    std::vector<Point> GetAntiAirTurretSites() const;
+    int32_t CountUncoveredAirTargets(bool eco_spheres_only = false) const;
+    int32_t GetAirCoversNeeded(ResourceID unit_type) const;
+    bool IsAirDefenseWanted() const;
+    bool IsEarlyAirDefense() const;
+    bool GetEcoSphereCenter(Point& center) const;
+    int32_t CountFreeEngineers(const UnitInfo* except) const;
     std::vector<Point> FindDefenseSites(UnitInfo* builder, ResourceID unit_type) const;
+    int32_t GetMineLinkLength(Point site) const;
     std::vector<Point> FindMineSites(UnitInfo* builder = nullptr, bool fuel_first = false) const;
     bool FindConnectorPath(Point site, int32_t size, std::vector<Point>& path, int32_t maximum_length = 6) const;
     std::vector<Point> GetLinkCells(UnitInfo* builder) const;
@@ -388,6 +402,7 @@ class JevAi final : public NoneAi {
     int32_t ScriptDefender(UnitInfo* unit);
     int32_t ScriptToPost(UnitInfo* unit, Point anchor, const char* role);
     int32_t ScriptScanner(UnitInfo* unit);
+    int32_t ScriptSurveyor(UnitInfo* unit);
     int32_t ScriptScout(UnitInfo* unit);
     void SpendGold();
     bool IsRaider(UnitInfo* unit) const;
@@ -431,6 +446,7 @@ public:
 
     bool SetupStrategy() override;
     void BeginTurn() override;
+    void LogMineGround() const;
     bool CheckEndTurn() override;
     void SetInfoMapPoint(Point point) override;
     void RemoveUnit(UnitInfo* unit) override;

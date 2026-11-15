@@ -3,6 +3,84 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-15: bundle15 (Engineers, early and deeper AA, Mobile AA among the Eco-spheres, safer Radars)
+
+Why (j15-b14-long200): on world 0 Jev had 3 Engineers when the first plane was seen: one walked into an unseen enemy
+Gun Turret, one was sent to a Radar 9 turns away, one stood by a far turret; the first AA turret came 11 turns after
+the sighting. 31 of 32 builder losses were inside the base after turn 88, mostly to Ground Attack Planes. AA fired 31
+shots against 464 plane hits; 48 of 58 hits on Jev's AA came from ground units; Mobile AA was posted at the Defend
+group's front and moved out by Jev's answers (13 lost). In 3 of 6 long games (j14, j15) the first plane seen struck
+that turn or the next.
+
+- Engineers: 4 kept, 6 while air defense or 4+ connectors wait, losses replaced up to 12 (was 2/3, up to 6). The
+  Light Vehicle Plant produces them before Mobile Anti Aircraft, at x2/x4 once air defense is due when the stock pays.
+- Light Vehicle Plant due once the first Eco-sphere is started, never while power or fuel limits the next Eco-sphere
+  (bundle 14 bypassed that check).
+- Radars offered to an Engineer only while 2 other Engineers are free; Radar sites avoid danger, attacker reach and
+  cells within 4 of a builder lost in the last 30 turns (mock m-b15b-w9: 7 Engineers lost on Radar sites).
+- Air defense: 2 covers per Eco-sphere, 1 per other protected building, up to 10 turrets; sites scored deeper in the
+  base (buildings within 3 cells, Gun Turret cover); turrets being built count for spacing (mock m-b15: turrets side
+  by side). An Engineer carrying less than a turret loads first.
+- Early air defense (the user, 2026-11-15, "ok go" to the proposal): from turn 70 (`JevAi_EarlyAntiAirTurn`, 0 turns
+  it off), 2 Anti Aircraft turrets over the Eco-spheres before any plane is seen.
+- Mobile Anti Aircraft hold a post at the middle of the Eco-spheres, no questions.
+- The "saves raw materials for a mine" rule no longer drops Eco-sphere and Habitat options.
+- A log line every 20 turns: air cover distance (4: AA range 8, plane range 4), turrets, free Engineers.
+
+Mock m-b15c (3 x 200 turns, mock answers) against m-b14b: early turrets standing on turns 73 to 76 in all 3 games,
+before the first strike (96 to 118); Mobile AA posts 1 to 5 cells from the Eco-spheres, no Mobile AA questions;
+Eco-spheres at turn 80 1/3/1 (1/1/1); plane hits on Jev 100/46/190 (113/75/117); Engineer losses 11/10/15 (8/7/7).
+Mock answers are random: these show the rules fire, not how Jev plays.
+
+j16-b15-long200 (exe bundle15, $0.060): wiped out on turns 157, 175 and 165 (j15: 161, 133, 149).
+- Points at turns 100/120/140: world 0 54/74/94 (j15 71/175/112), world 3 106/189/293 (64/129/-), world 9 176/356/400
+  (225/289/74). Classic worth at 140 still 2 to 4 times Jev's.
+- Early AA stood on turns 81/77/76, the first strike came on 110/110/83, the first plane was seen on 86/85/84. Planes
+  hit Jev 38/104/209 times (176/129/159); Jev's AA fired 84 shots (31) and shot down 27 planes (14). Ground units
+  still landed 55 hits on Jev's AA (48). Mobile AA lost 9 (13), posted 1 to 6 cells from the Eco-spheres.
+- Builders lost 9/21/16 (10/12/10), Engineers 7/15/12: still inside the base after turn 100, to Ground Attack Planes
+  (19) and Missile Crawlers, Launchers and Cruisers (19), mostly while building AA and Gun Turrets.
+- World 0 stalled: one mine on 8 raw a turn until turn 120, one Eco-sphere from turn 50. The "save up for a mine" rule
+  held both Constructors (215 times) while the Heavy Vehicle Plant (Tanks, Assault Guns on Jev's answers), the Light
+  Vehicle Plant (from turn 39: Engineers, Scouts) and Engineers (2 Radars, 2 Gun Turrets, 3 AA) spent the income;
+  the base stock stayed at 2 and the mine waited for 24 raw materials until turn 106. Next: while a Constructor saves
+  for a mine, factories and unscripted Engineer builds leave the base stock to it.
+
+Committed together with bundle 14 (2026-11-15).
+
+## 2026-11-14: bundle14 (Surveyor replaced and directed, income mines, far rich mines, spread AA and Radars)
+
+Why (j14-long200, bundle13b, 3 games of 200 turns): Jev wiped out on turns 159, 114 and 147. One mine on 8 raw for
+85 to 100 turns: the Surveyor was lost on turns 34 to 49 and never replaced, the engine's own survey wandered off, Jev
+took Eco-spheres over mines 8 times, and the richest deposits stood 15 to 20 cells out (world 0). Ground Attack
+Planes killed the most (41, 25, 31); the 3 Anti Aircraft turrets on world 0 stood in one block, 5 shots in 50 turns.
+
+- Surveyor: a new one without a question when none is left (before other scripted products), the Light Vehicle Plant
+  due for it or once aircraft are seen; it surveys the nearest unsurveyed land within 14, then 24 cells of the base,
+  out of danger, and only then surveys by itself.
+- Mines: sites up to 24 cells out when rich (raw 10 or more), joined by up to 18 connectors (10 for raw 6 or more);
+  the option says "it raises your raw materials income from 8 to 13 per turn"; once the first Eco-sphere is started
+  and the base mines less than max(20, 12 per factory + 8), the richest mine is built without a question, and a
+  Constructor carrying too little saves up for it. Other buildings avoid surveyed deposits.
+- Air defense: Anti Aircraft sites score only buildings no other turret covers (within its range less the plane's),
+  at least 6 cells apart, built and ordered ones counted; as many as it takes, up to 8; a third Engineer is produced
+  when air defense or 4 or more connectors wait.
+- Radars: on a ring at least 6 cells around the base center, each where it sees most ground no other one sees, at
+  least half a scan apart, up to 4, without a question once the first Eco-sphere is started.
+- Diagnostic: every 20 turns "mine ground" logs the richest deposits by the real map and whether they are surveyed.
+
+j15-b14-long200 (exe bundle14, $0.047): wiped out again, on turns 161, 133 and 149 (j14: 159, 114, 147). At turn 100
+the base mined 21, 38 and 34 raw per turn (j14: 13, 8, 16), worth 706/893/989 (j14: 748/486/753), points 71/64/225
+(j14: 140/115/160). No Anti Aircraft turret stood at turn 100 in any game. First plane seen, first turret ordered, first strike: world
+0 turns 88/99/96 (the only Engineer died on turn 88, the Light Vehicle Plant made Mobile Anti Aircraft first and an
+Engineer only on turn 95), world 3 100/102/106, world 9 91/92/91. Turrets were built at x4 when paid for. The first
+planes were seen 17 to 26 cells from the nearest Radar: the Radars gave no earlier warning. Ground Attack Planes
+killed 38, 46 and 53. Engineers lost 6/4/5 (j14: 2/2/1), Constructors 4/8/5 (j14: 2/3/6), Mobile Anti Aircraft
+5/3/5, moved out of the base by Jev's answers. First points on turns 51/51/43 (j14: 44/45/44): the Light Vehicle
+Plant came on turn 34 on world 0 without the power check and Eco-spheres were off on turns 58 to 61; on world 3 the
+saving rule held back builds 18 times and 26 connectors were laid before turn 80, one Eco-sphere from turn 50 to 80
+(j14: 4 by turn 80). Committed with bundle 15.
+
 ## 2026-11-14: bundle13 (air defense offered again, air cover, firing buildings remembered, second connectors)
 
 j13-bundle13 (exe bundle13): rank 1 in 8 of 8, points 1252 (j12: 1261), worth 6067 (j12: 5743), Jev lost 77 and
