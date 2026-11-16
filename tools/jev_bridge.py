@@ -14,14 +14,22 @@ the game's texts instead.
 
 Every question and answer is appended to the log file as one JSON line.
 
+With --cache FILE the bridge keeps Jev's answers in a SQLite file, keyed on the exact body sent to the API (the
+model name, the state and the rendered questions, so a prompt change is a new key). A question asked before gets the
+stored answer for free ("cached": true in the log, no "usage"). Jev's scores shift a little on every call, so without
+the cache two games with the same seed part at the first near tie; with it, they replay exactly until the game itself
+differs. Several bridges may share one cache file.
+
 Usage: python3 tools/jev_bridge.py [--mock] [--port 47811] [--log jev-log.jsonl]
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 import socket
+import sqlite3
 import ssl
 import threading
 import time
@@ -64,8 +72,12 @@ def tls_context():
 TLS_CONTEXT = tls_context()
 
 
+def jev_body(model, request):
+    return {'model': model, 'state': request['state'], 'questions': request['questions']}
+
+
 def ask_jev(key, model, request, timeout):
-    body = json.dumps({'model': model, 'state': request['state'], 'questions': request['questions']}).encode()
+    body = json.dumps(jev_body(model, request)).encode()
     http_request = urllib.request.Request(API_URL, data=body, method='POST', headers={
         'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
     with urllib.request.urlopen(http_request, timeout=timeout, context=TLS_CONTEXT) as response:
@@ -82,6 +94,37 @@ def ask_mock(request):
 
 
 BILLING_EXIT_CODE = 3
+
+
+class ReplyCache:
+    """Jev answers by the SHA-256 of the API body, in a SQLite file several bridges can share."""
+
+    def __init__(self, path):
+        self.db = sqlite3.connect(path, timeout=30, check_same_thread=False)
+        self.lock = threading.Lock()
+        with self.lock, self.db:
+            self.db.execute('CREATE TABLE IF NOT EXISTS replies (key TEXT PRIMARY KEY, reply TEXT, time REAL)')
+        self.hits = self.misses = 0
+
+    @staticmethod
+    def key(model, request):
+        return hashlib.sha256(json.dumps(jev_body(model, request), sort_keys=True).encode()).hexdigest()
+
+    def get(self, key):
+        with self.lock:
+            row = self.db.execute('SELECT reply FROM replies WHERE key = ?', (key,)).fetchone()
+        if row is None:
+            self.misses += 1
+            return None
+        self.hits += 1
+        reply = json.loads(row[0])
+        reply['cached_usage'] = reply.pop('usage', None)
+        reply['cached'] = True
+        return reply
+
+    def put(self, key, reply):
+        with self.lock, self.db:
+            self.db.execute('INSERT OR IGNORE INTO replies VALUES (?, ?, ?)', (key, json.dumps(reply), time.time()))
 
 
 class Bridge:
@@ -101,8 +144,15 @@ class Bridge:
         self.input_tokens = 0
         self.log = open(args.log, 'a', encoding='utf-8')
         self.billing_error = False
+        self.cache = ReplyCache(args.cache) if args.cache and not args.mock else None
 
     def call_model(self, request):
+        key = None
+        if self.cache:
+            key = ReplyCache.key(self.args.model, request)
+            reply = self.cache.get(key)
+            if reply is not None:
+                return reply
         # Serialize budget accounting across connections so concurrent teams cannot bypass it.
         with self.budget_lock:
             if self.calls >= self.args.max_calls or self.input_tokens >= self.args.max_input_tokens:
@@ -110,7 +160,9 @@ class Bridge:
             self.calls += 1
             reply = ask_jev(self.key, self.args.model, request, self.args.timeout)
             self.input_tokens += (reply.get('usage') or {}).get('input_tokens', 0)
-            return reply
+        if key and 'choice' in reply:
+            self.cache.put(key, reply)
+        return reply
 
     def answer(self, request):
         start = time.monotonic()
@@ -172,6 +224,8 @@ class Bridge:
         server.bind(('127.0.0.1', self.args.port))
         server.listen()
         mode = 'mock answers' if self.args.mock else f'Jev model {self.args.model}'
+        if self.cache:
+            mode += f', answers cached in {self.args.cache}'
         print(f'Jev bridge on 127.0.0.1:{self.args.port}, {mode}, logging to {self.args.log}', flush=True)
         while True:
             connection, _ = server.accept()
@@ -190,6 +244,7 @@ def main():
     parser.add_argument('--max-calls', type=int, default=5000, help='maximum paid requests per bridge run')
     parser.add_argument('--max-input-tokens', type=int, default=5_000_000,
                         help='stop new calls after this many billed input tokens (one call may cross it)')
+    parser.add_argument('--cache', help='SQLite file of Jev answers: a question asked before is answered from it')
     Bridge(parser.parse_args()).run()
 
 

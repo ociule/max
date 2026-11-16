@@ -159,6 +159,7 @@ def main():
     parser.add_argument('--max-calls', type=int, default=5000, help='maximum paid requests')
     parser.add_argument('--max-input-tokens', type=int, default=5_000_000,
                         help='stop new requests after this many billed input tokens')
+    parser.add_argument('--cache', help='SQLite file of Jev answers shared between games (see jev_bridge.py)')
     parser.add_argument('game_args', nargs=argparse.REMAINDER, help='-- then the game arguments')
     args = parser.parse_args()
 
@@ -190,13 +191,14 @@ def main():
                 'exe_sha256': file_hash(args.exe),
                 'git_commit': git_commit(), 'slot': slot.name, 'port': port, 'mock': args.mock,
                 'start': time.time(), 'prompts_sha256': file_hash(run / 'prompts.py'), 'model': args.model,
-                'max_calls': args.max_calls, 'max_input_tokens': args.max_input_tokens}
+                'max_calls': args.max_calls, 'max_input_tokens': args.max_input_tokens,
+                'cache': args.cache}
         (run / 'run.json').write_text(json.dumps(info, indent=2))
 
         bridge_command = [sys.executable, str(ROOT / 'tools' / 'jev_bridge.py'), '--port', str(port), '--log',
                           str(run / 'questions.jsonl'), '--prompts', str(run / 'prompts.py'), '--model', args.model,
                           '--max-calls', str(args.max_calls), '--max-input-tokens', str(args.max_input_tokens)] + \
-                         (['--mock'] if args.mock else [])
+                         (['--mock'] if args.mock else []) + (['--cache', args.cache] if args.cache else [])
 
         game = bridge = None
         failure = None

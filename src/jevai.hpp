@@ -197,6 +197,12 @@ class JevAi final : public NoneAi {
     /// of its posts, and the Raid group's spotter, which goes with the group.
     uint32_t m_defend_spotter{0};
     uint32_t m_raid_spotter{0};
+    /// The Constructor that builds nothing but mines while a site is known (the user, 2026-11-16: mine-first).
+    uint32_t m_mine_constructor{0};
+    /// The last turn the mine Constructor saved up for a known site: the others start no other building.
+    int32_t m_miner_saving_turn{-100};
+    /// The first turn of the mine Constructor's current saving run: it saves 8 turns at most.
+    int32_t m_miner_saving_since{-100};
     /// Scanners (scan 14) that spot for a group's units that fire farther than a Scout sees (scan 9), Missile Crawlers
     /// at 10 (the user, 2026-11-15: every long range group, expeditions too, brings a spotter whose scan is at least its
     /// longest range; otherwise the long range is wasted). 0: none.
@@ -343,6 +349,8 @@ class JevAi final : public NoneAi {
     /// How often a Surveyor was sent to a waypoint or find it reaches this turn; after 4 it is given up (mock
     /// m-b16a-w0: sent between two waypoints for 20 turns, one of them never finished).
     std::map<int32_t, int32_t> m_survey_attempts;
+    /// Each Surveyor's last cells: a waypoint whose target it stood on lately is done, not walked back to.
+    std::map<uint16_t, std::vector<Point>> m_survey_trail;
     bool IsSurveyWaypointPending(Point waypoint) const;
     /// Where Surveyors were lost and when: their stretch of lap is kept for later for 30 turns.
     std::vector<std::pair<Point, int32_t>> m_survey_losses;
@@ -405,6 +413,7 @@ class JevAi final : public NoneAi {
     bool IsExplored(Point point) const;
     int32_t CountUnexplored(Point center, int32_t scan) const;
     int32_t GetDistanceToUnexplored(Point point) const;
+    bool InMobileThreatReach(UnitInfo* unit, Point point) const;
     int32_t GetDanger(UnitInfo* unit, Point point, int32_t* nearest_enemy) const;
     int32_t CountOwnUnits(ResourceID unit_type) const;
     /// A building of this type stands, is being built or a builder walks to its site.
@@ -443,6 +452,9 @@ class JevAi final : public NoneAi {
     int32_t CountFreeEngineers(const UnitInfo* except) const;
     std::vector<Point> FindDefenseSites(UnitInfo* builder, ResourceID unit_type) const;
     int32_t GetMineLinkLength(Point site) const;
+    bool IsRichestConstructor(const UnitInfo* builder) const;
+    std::vector<Point> GetUncoveredRemoteMines() const;
+    std::vector<Point> FindRemoteMineAirSites(UnitInfo* builder) const;
     std::vector<Point> FindMineSites(UnitInfo* builder = nullptr, bool fuel_first = false) const;
     bool FindConnectorPath(Point site, int32_t size, std::vector<Point>& path, int32_t maximum_length = 6) const;
     std::vector<Point> GetLinkCells(UnitInfo* builder) const;

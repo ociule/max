@@ -127,6 +127,7 @@ def measure(folder):
     spotting = None
     spotter_events = collections.Counter()
     give_ups = collections.Counter()
+    enemy_hits = []  # (turn, attacker, range, damage) of every enemy hit on Jev
     log = folder / 'game.log'
     lines = log.read_text(errors='replace').splitlines() if log.exists() else []
     for line in lines:
@@ -160,6 +161,7 @@ def measure(folder):
             attacker_team, attacker, target_team, target = m.group(1), m.group(2), m.group(6), m.group(7)
             if attacker_team == 'green' and target_team == 'red':
                 damage_taken += int(m.group(10))
+                enemy_hits.append((turn, attacker, int(m.group(5)), int(m.group(10))))
                 if m.group(13).startswith('target outranged'):
                     unanswered_damage += int(m.group(10))
                 if target in BUILDINGS and target not in ('Connector',) and first_base_hit is None:
@@ -211,10 +213,14 @@ def measure(folder):
             for x, y, raw, state in SITE.findall(line):
                 if int(raw) >= 12:
                     site = (int(x), int(y))
-                    if state == 'surveyed':
-                        rich_sites.setdefault(site, turn)
+                    # one deposit's anchor moves by a cell or two between lines: the first known within 2 cells
+                    site = next((known for known in rich_sites
+                                 if abs(known[0] - site[0]) <= 2 and abs(known[1] - site[1]) <= 2), site)
+                    # the first turn it shows surveyed (it may be listed unsurveyed first)
+                    if state == 'surveyed' and rich_sites.get(site) is None:
+                        rich_sites[site] = turn
                     else:
-                        rich_sites.setdefault(site, None) if site not in rich_sites else None
+                        rich_sites.setdefault(site, None)
 
     # classic against classic: no Jev lines, the units lost are the kills the enemy's hits logged
     if not lost:
@@ -231,6 +237,15 @@ def measure(folder):
     result['kills_after_90'] = sum(kills.values())
     result['units_lost_after_90'] = sum(lost.values())
     result['damage_taken'] = damage_taken
+    # what ended the base: the enemy damage of the last 30 turns by attacker type, with its longest range
+    final = {}
+    for hit_turn, attacker, hit_range, damage in enemy_hits:
+        if hit_turn > turn - 30:
+            entry = final.setdefault(attacker, [0, 0, 0])
+            entry[0] += damage
+            entry[1] += 1
+            entry[2] = max(entry[2], hit_range)
+    result['last_30_damage'] = dict(sorted(final.items(), key=lambda item: -item[1][0]))
     result['unanswered_damage'] = unanswered_damage
     result['planes_destroyed'] = planes_destroyed
     result['anti_air_lost'] = dict(aa_lost)
@@ -295,6 +310,10 @@ def show(results):
             print(f"      {unit}: hits {value['hits']}, kills {value['kills']}, lost {value['lost']}")
         print(f"   damage taken {r['damage_taken']}, of it from enemies the target could not answer "
               f"{r['unanswered_damage']} ({ratio(100 * r['unanswered_damage'], r['damage_taken'])}%)")
+        if r.get('last_30_damage'):
+            print('   last 30 turns, enemy damage by attacker: ' + ', '.join(
+                f'{name} {damage} ({count} hits, range up to {rng})'
+                for name, (damage, count, rng) in list(r['last_30_damage'].items())[:5]))
         print(f"   planes destroyed {r['planes_destroyed']}, Anti Aircraft turrets lost {r['anti_air_lost']}")
         print(f"   builders lost within 6 cells of the base: {r['builders_lost_in_base']}")
         print(f"   survey: rich raw cells known {r['rich_raw_cells_known']}, map rich sites (12+) surveyed by turn 50:"

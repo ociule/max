@@ -48,13 +48,13 @@ FACTORIES = ('Heavy Vehicle Plant', 'Light Vehicle Plant', 'Air Units Plant', 'S
 NO_CREDITS = threading.Event()
 
 
-def run_game(name, world, seed, turns, controllers, mock, model, max_calls, max_input_tokens, exe):
+def run_game(name, world, seed, turns, controllers, mock, model, max_calls, max_input_tokens, exe, cache=None):
     if NO_CREDITS.is_set():
         print(f'{name}: not started, Jev has no credits left', flush=True)
         return 2
     command = [sys.executable, str(ROOT / 'tools' / 'jev_match.py'), '--name', name, '--model', model,
                '--max-calls', str(max_calls), '--max-input-tokens', str(max_input_tokens)] + \
-              (['--mock'] if mock else []) + (['--exe', exe] if exe else []) + \
+              (['--mock'] if mock else []) + (['--exe', exe] if exe else []) + (['--cache', cache] if cache else []) + \
               ['--', '--controllers', controllers, '--world', str(world), '--seed', str(seed), '--turns', str(turns)]
     code = subprocess.run(command, check=False).returncode
     if code == 2:
@@ -154,6 +154,7 @@ def summarize_game(name, jev_team, classic_teams=()):
     result['raw_lost'] = sum(full_turns.values()) if full_turns else None
 
     questions = 0
+    cached = 0
     tokens = 0
     errors = 0
     budget_exhausted = False
@@ -164,6 +165,7 @@ def summarize_game(name, jev_team, classic_teams=()):
             entry = json.loads(line)
             if entry['request'].get('team') == jev_team:
                 questions += 1
+                cached += bool(entry['reply'].get('cached'))
                 used = (entry['reply'].get('usage') or {}).get('input_tokens', 0)
                 tokens += used
                 name = next(iter(entry['request'].get('questions', {})), '?')
@@ -174,7 +176,7 @@ def summarize_game(name, jev_team, classic_teams=()):
                                     f"{option.get('size', '')}".strip())
                 errors += bool(entry['reply'].get('error') or entry['request'].get('template_error'))
                 budget_exhausted |= entry['reply'].get('budget_exhausted', False)
-    result['questions'], result['input_tokens'] = questions, tokens
+    result['questions'], result['input_tokens'], result['cached'] = questions, tokens, cached
     result['tokens_by_question'], result['commands'] = by_question, commands
 
     # Eco-spheres standing but not working, per turn; air defense at the end
@@ -204,7 +206,7 @@ def table(results):
               'enemy units / buildings | first factory | first points | mines | second mine | raw per turn | raw lost | '
               'lost | enemy lost | questions | cost | military / construction / production / command cost | '
               'eco off turns | anti air | classic cutoffs | turns by timer | abandoned waits | assertions | '
-              'violations |')
+              'violations | cached answers |')
     lines = [header, '|' + '---|' * (header.count('|') - 1)]
     for row in results:
         cost = row.get('input_tokens', 0) * 0.042 / 1e6
@@ -218,7 +220,7 @@ def table(results):
             f'${cost:.3f}', ' / '.join(f"${row.get('tokens_by_question', {}).get(name, 0) * 0.042 / 1e6:.3f}"
                                        for name in ('military', 'construction', 'production', 'command')),
             cell(row, 'eco_off_turns'), cell(row, 'anti_air'), cell(row, 'classic_cutoffs'), cell(row, 'classic_turns_by_timer'),
-            cell(row, 'waits_abandoned'), cell(row, 'assertions'), cell(row, 'violations')]) + ' |')
+            cell(row, 'waits_abandoned'), cell(row, 'assertions'), cell(row, 'violations'), cell(row, 'cached')]) + ' |')
     return '\n'.join(lines)
 
 
@@ -236,6 +238,7 @@ def main():
     parser.add_argument('--max-calls', type=int, default=5000, help='maximum paid requests per game')
     parser.add_argument('--max-input-tokens', type=int, default=8_000_000, help='input-token threshold per game')
     parser.add_argument('--exe', help='the game to run (default: the current build, see jev_match.py)')
+    parser.add_argument('--cache', help='SQLite file of Jev answers shared by the games (see jev_bridge.py)')
     parser.add_argument('--summarize', metavar='LABEL', help='only print the table of an earlier batch')
     args = parser.parse_args()
 
@@ -267,7 +270,7 @@ def main():
         with ThreadPoolExecutor(max_workers=args.parallel) as pool:
             outcomes = list(pool.map(lambda game: run_game(game_name(*game), game[0], game[1], args.turns,
                                                          args.controllers, args.mock, args.model, args.max_calls,
-                                                         args.max_input_tokens, args.exe), games))
+                                                         args.max_input_tokens, args.exe, args.cache), games))
     else:
         # a summary reads the run folders that exist, with or without repeats
         names = [name for name in names if (RUNS / name).exists()] or \

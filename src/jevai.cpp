@@ -597,6 +597,30 @@ int32_t JevAi::GetDanger(UnitInfo* unit, Point point, int32_t* nearest_enemy) co
     return danger;
 }
 
+bool JevAi::InMobileThreatReach(UnitInfo* unit, Point point) const {
+    // a visible enemy ground or sea unit that reaches the cell this turn, moving first: its speed and its range
+    // (2026-11-16, jd28-200: 26 Surveyors killed by Scouts, 12 by Assault Guns; GetDanger counts the range only)
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End(); it != it_end;
+         ++it) {
+        UnitInfo& enemy = *it;
+
+        if (enemy.team == m_team || enemy.hits == 0 || !enemy.IsVisibleToTeam(m_team) ||
+            enemy.GetBaseValues()->GetAttribute(ATTRIB_ATTACK) == 0 ||
+            !Access_IsValidAttackTargetType(enemy.GetUnitType(), unit->GetUnitType())) {
+            continue;
+        }
+
+        const int32_t reach = enemy.GetBaseValues()->GetAttribute(ATTRIB_RANGE) +
+                              enemy.GetBaseValues()->GetAttribute(ATTRIB_SPEED);
+
+        if (Access_GetSquaredDistance(point, Point(enemy.grid_x, enemy.grid_y)) <= reach * reach) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 int32_t JevAi::CountOwnUnits(ResourceID unit_type) const {
     int32_t result = 0;
 
@@ -1329,6 +1353,19 @@ int32_t JevAi::GetMineLinkLength(Point site) const {
     return raw >= 10 ? 18 : raw >= 6 ? 10 : 6;
 }
 
+bool JevAi::IsRichestConstructor(const UnitInfo* builder) const {
+    // no other Constructor of the team carries more raw materials (ties: each one counts as the richest)
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End(); it != it_end;
+         ++it) {
+        if ((*it).team == m_team && (*it).hits > 0 && (*it).GetUnitType() == CONSTRCT && it->Get() != builder &&
+            (*it).storage > builder->storage) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) const {
     // the richest surveyed sites around the base that join it: a mine away from the base has no power
     constexpr int32_t search_radius = 24;
@@ -1342,6 +1379,15 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
     if (!GetBaseCenter(base, extent) && !GetBasePosition(base)) {
         return {};
     }
+
+    // away from the enemy (the user, 2026-11-16: "keep building mines, preferrably away from the enemy")
+    Point enemy;
+
+    GetEnemyDirection(enemy);
+
+    const double toward_x = enemy.x - base.x;
+    const double toward_y = enemy.y - base.y;
+    const double toward_length = std::max(1.0, std::sqrt(toward_x * toward_x + toward_y * toward_y));
 
     for (int32_t x = base.x - search_radius; x <= base.x + search_radius; ++x) {
         for (int32_t y = base.y - search_radius; y <= base.y + search_radius; ++y) {
@@ -1369,14 +1415,28 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
                 continue;
             }
 
+            // raw mines on 8 or more (the user, 2026-11-16: "4 raw is very low! should be 8 or more, ideally 15, as
+            // on rich raw games there's plenty of 15+ raw sites"), 5 to 7 only while no 8+ site is known (the user's
+            // pick when jd28-200 stalled at 2 mines: at medium raw 1 to 5 sites of 8+ lie within 24 cells); a fuel
+            // mine for the power is the exception
+            if (!fuel_first && raw < 5) {
+                continue;
+            }
+
             if (!TouchesBase(MININGST, site) && !FindConnectorPath(site, 2, path, GetMineLinkLength(site))) {
                 continue;
             }
 
             // raw materials pay for everything, fuel only runs generators, gold buys upgrades; fuel first when power
             // waits for it
-            candidates.push_back({(fuel_first ? raw + fuel * 3 : raw * 2 + fuel) + gold / 2 -
-                                      static_cast<int32_t>(path.size()) / 2,
+            // cells toward the enemy beyond the base's middle cost a point each
+            const double toward = ((site.x - base.x) * toward_x + (site.y - base.y) * toward_y) / toward_length;
+
+            // tiers first: 15+, then 8+, then 5 to 7, whatever the distance; within a tier the richest and nearest
+            const int32_t tier = fuel_first ? 0 : raw >= 15 ? 200 : raw >= 8 ? 100 : 0;
+
+            candidates.push_back({tier + (fuel_first ? raw + fuel * 3 : raw * 2 + fuel) + gold / 2 -
+                                      static_cast<int32_t>(path.size()) / 2 - std::max(0, static_cast<int32_t>(toward)),
                                   site});
         }
     }
@@ -1593,8 +1653,110 @@ bool JevAi::IsEarlyAirDefense() const {
     return false;
 }
 
+std::vector<Point> JevAi::GetUncoveredRemoteMines() const {
+    // mines standing or ordered more than 6 cells from the base's other buildings with no Anti Aircraft turret,
+    // standing, being built or walked to, within cover (the user, 2026-11-16: "I build static AA at remote mines ASAP,
+    // even while building the mine. engineer (one of two building connectors) builds AA"; jd28-200: planes killed 59
+    // builders in 9 games, Jev's turrets came only after the first plane and over standing buildings)
+    std::vector<Point> mines;
+    std::vector<Point> buildings;
+
+    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+         ++it) {
+        if ((*it).team != m_team || (*it).hits == 0) {
+            continue;
+        }
+
+        const ResourceID type = (*it).GetUnitType();
+        const Point at((*it).grid_x, (*it).grid_y);
+
+        if (type == MININGST) {
+            mines.push_back(at);
+
+        } else if (type != CNCT_4W && type != ROAD && !JevAi_IsDefense(type) && type != RADAR) {
+            buildings.push_back(at);
+        }
+    }
+
+    for (const Site& pending : m_sites) {
+        if (pending.unit_type == MININGST) {
+            mines.push_back(pending.site);
+        }
+    }
+
+    const std::vector<Point> turrets = GetAntiAirTurretSites();
+    const int32_t cover = GetAirCoverDistance();
+    std::vector<Point> result;
+
+    for (const Point mine : mines) {
+        int32_t gap = INT32_MAX;
+
+        for (const Point building : buildings) {
+            gap = std::min(gap, JevAi_GetDistance(building, mine));
+        }
+
+        if (gap > 6 && std::none_of(turrets.begin(), turrets.end(), [mine, cover](Point turret) {
+                return JevAi_GetDistance(turret, mine) <= cover;
+            })) {
+            result.push_back(mine);
+        }
+    }
+
+    return result;
+}
+
+std::vector<Point> JevAi::FindRemoteMineAirSites(UnitInfo* builder) const {
+    // a turret cell 2 to cover cells from each uncovered remote mine, nearest the mine first, the builder's nearest
+    // mine first
+    const Point position(builder->grid_x, builder->grid_y);
+    std::vector<Point> mines = GetUncoveredRemoteMines();
+    const int32_t cover = GetAirCoverDistance();
+    std::vector<Point> sites;
+
+    std::sort(mines.begin(), mines.end(), [position](Point a, Point b) {
+        return JevAi_GetDistance(position, a) < JevAi_GetDistance(position, b);
+    });
+
+    for (const Point mine : mines) {
+        Point best;
+        int32_t best_distance = INT32_MAX;
+
+        for (int32_t x = mine.x - cover; x <= mine.x + cover; ++x) {
+            for (int32_t y = mine.y - cover; y <= mine.y + cover; ++y) {
+                const Point cell(x, y);
+                const int32_t distance = JevAi_GetDistance(cell, mine);
+
+                if (distance < 2 || distance > cover || !JevAi_IsInsideMap(cell) ||
+                    !JevAi_IsSiteFree(m_team, ANTIAIR, cell, builder) || !LeavesExits(ANTIAIR, cell) ||
+                    InKnownBuildingReach(cell, Point(-1, -1))) {
+                    continue;
+                }
+
+                if (distance < best_distance) {
+                    best = cell;
+                    best_distance = distance;
+                }
+            }
+        }
+
+        if (best_distance != INT32_MAX) {
+            sites.push_back(best);
+        }
+
+        if (sites.size() == 2) {
+            break;
+        }
+    }
+
+    return sites;
+}
+
 bool JevAi::IsAirDefenseWanted() const {
     // an Anti Aircraft turret to build now
+    // a remote mine's turret from the first mine on, planes seen or not
+    if (CountAntiAirTurrets() < JevAi_MaxAntiAirTurrets + 4 && !GetUncoveredRemoteMines().empty()) {
+        return true;
+    }
     if (m_enemy_air_seen) {
         // up to 2 more for each line out to a far mine (the user, 2026-11-15: a chain of air defense along it)
         const int32_t far_lines = static_cast<int32_t>(GetExposedLinks().size() + 6) / 7;
@@ -3857,7 +4019,15 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
 
         std::vector<Point> sites;
 
-        if (unit_type == GUNTURRT || unit_type == ANTIMSSL || unit_type == ARTYTRRT || unit_type == ANTIAIR) {
+        if (unit_type == ANTIAIR) {
+            // the remote mines' turrets first: the Engineer's scripted turret is the first Anti Aircraft option
+            sites = FindRemoteMineAirSites(builder);
+
+            for (const Point site : FindDefenseSites(builder, unit_type)) {
+                sites.push_back(site);
+            }
+
+        } else if (unit_type == GUNTURRT || unit_type == ANTIMSSL || unit_type == ARTYTRRT) {
             sites = FindDefenseSites(builder, unit_type);
 
         } else if (unit_type == MININGST) {
@@ -4173,7 +4343,10 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             if (unit_type == LIGHTPLT && light_plant_due) {
                 m_options.back().script = "the base needs a Light Vehicle Plant";
 
-            } else if (unit_type == LANDPLT && heavy_plant_wanted) {
+            } else if (unit_type == LANDPLT && heavy_plant_wanted && IsRichestConstructor(builder)) {
+                // the Constructor that carries the most: the plant at the fast order goes 20 turns -> 15 with 60 raw
+                // materials (16 -> 9 for some clans), with 40 it gains nothing; the other one builds the first mine
+                // meanwhile (the user, 2026-11-16: "4x 15 turns needs 60 raw for a heavy plant")
                 // the only maker of Constructors and combat units (mock m-b9-w3: the Constructor built the Habitat and
                 // the Eco-sphere first, was lost, and the team never had a Heavy Vehicle Plant)
                 m_options.back().script = "the base needs a Heavy Vehicle Plant";
@@ -4313,7 +4486,7 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
 
                 const int32_t raw = option.data["resources"].value("raw", 0);
 
-                if (raw >= 4 && (!income_fix || raw > income_fix->data["resources"].value("raw", 0))) {
+                if (raw >= 8 && (!income_fix || raw > income_fix->data["resources"].value("raw", 0))) {
                     income_fix = &option;
                 }
             }
@@ -4336,7 +4509,7 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
 
                 Survey_GetTotalResourcesInArea(site.x, site.y, 1, &raw, &gold, &fuel, false, m_team);
 
-                return raw >= 4;
+                return raw >= 8;
             });
 
             // Eco-spheres and the Habitats they need are not held back: they score the points (j15-b14-long200
@@ -4361,6 +4534,107 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 SDL_Log("Jev %s: Constructor at %s saves raw materials for a mine: the base mines %d raw materials per "
                         "turn.",
                         GetTeamName(), JevAi_FormatPoint(Point(builder->grid_x, builder->grid_y)).c_str(), mining.raw);
+            }
+        }
+    }
+
+    // the mine Constructor (the user, 2026-11-16: "it definitely should be mine-first, and keep building mines,
+    // preferrably away from the enemy, continuously after the first. a constructor should always be tasked to build a
+    // mine"): once the Heavy Vehicle Plant stands or is on its way, one Constructor builds nothing but mines while a
+    // site of 8 or more raw materials is known, the richest first, saving up for the next when it carries too little;
+    // the other Constructors build the rest (jd21-200, jd27-200: one mine at turn 40 in 17 of 18 games)
+    // with two Constructors from the start (SetupStrategy buys one) the one that does not build the Heavy Vehicle Plant
+    // is the mine Constructor from turn 1
+    if (builder->GetUnitType() == CONSTRCT &&
+        (HasOrBuilds(LANDPLT) || (CountOwnUnits(CONSTRCT) >= 2 && !IsRichestConstructor(builder)))) {
+        bool assigned = false;
+
+        for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+             it != it_end && !assigned; ++it) {
+            assigned = (*it).team == m_team && (*it).hits > 0 && (*it).GetUnitType() == CONSTRCT &&
+                       (*it).GetId() == m_mine_constructor;
+        }
+
+        if (!assigned) {
+            m_mine_constructor = builder->GetId();
+
+            SDL_Log("Jev %s: Constructor at %s becomes the mine Constructor.", GetTeamName(),
+                    JevAi_FormatPoint(Point(builder->grid_x, builder->grid_y)).c_str());
+        }
+
+        if (m_mine_constructor != builder->GetId() && GameManager_TurnCounter - m_miner_saving_turn <= 1) {
+            // the mine Constructor saves up for a known site: no other building takes the base's raw materials first
+            // (mock m-b28-w0: it gathered 2 a turn for 10 turns while another Constructor paid 24 for a Power Station)
+            m_options.erase(std::remove_if(m_options.begin(), m_options.end(),
+                                           [](const Option& option) {
+                                               return option.action == Action::BUILD && option.unit_type != MININGST;
+                                           }),
+                            m_options.end());
+        }
+
+        if (m_mine_constructor == builder->GetId()) {
+            Option* mine = nullptr;
+            // before the first factory stands a lost Constructor can end the game (the game's rule: no Constructor
+            // and no factory is out; je31-200 world 3: both lost to early Tanks on turn 11): only near the base and
+            // out of the reach of the enemy units in sight
+            const bool no_factory = CountOwnUnits(LANDPLT) == 0 && CountOwnUnits(LIGHTPLT) == 0;
+            Point base_center;
+            int32_t base_extent = 0;
+            const bool have_base = GetBaseCenter(base_center, base_extent) || GetBasePosition(base_center);
+
+            for (Option& option : m_options) {
+                if (option.action == Action::BUILD && option.unit_type == MININGST && option.build_rate == 1 &&
+                    option.data.contains("resources")) {
+                    if (no_factory && (InMobileThreatReach(builder, option.destination) ||
+                                       (have_base && JevAi_GetDistance(base_center, option.destination) >
+                                                         base_extent + 8))) {
+                        continue;
+                    }
+
+                    // the first is FindMineSites' best: richest, nearest, away from the enemy; a fuel-first list
+                    // when the Eco-spheres wait for fuel
+                    mine = &option;
+
+                    break;
+                }
+            }
+
+            if (mine) {
+                for (Option& option : m_options) {
+                    if (&option != mine) {
+                        option.script.clear();
+                    }
+                }
+
+                // a new saving run may start after this mine
+                m_miner_saving_since = -100;
+
+                if (mine->script.empty()) {
+                    mine->script = "the mine Constructor builds mines";
+                }
+
+            } else if (builder->storage < BuildMenu_GetTurnsToBuild(MININGST, m_team) *
+                                              Cargo_GetRawConsumptionRate(CONSTRCT, 1) &&
+                       GameManager_TurnCounter - m_miner_saving_since < 8 && !FindMineSites(builder, false).empty()) {
+                // a known site it cannot pay yet: it saves up, it builds nothing else; only while it carries less
+                // than a mine at x1 costs and for 8 turns at most (je31-200 world 9: it "saved" turns 25 to 58
+                // carrying 25 to 35, the fuel-first mine options had no 5+ raw site it would take, and the other
+                // Constructors waited all that time)
+                if (GameManager_TurnCounter - m_miner_saving_turn > 1) {
+                    m_miner_saving_since = GameManager_TurnCounter;
+                }
+
+                m_options.erase(std::remove_if(m_options.begin(), m_options.end(),
+                                               [](const Option& option) { return option.action == Action::BUILD; }),
+                                m_options.end());
+
+                // the other Constructors leave the stock to it; the Engineers keep their share (no m_mine_saving_turn
+                // here: the air defense and the connectors must not wait for every mine)
+                m_miner_saving_turn = GameManager_TurnCounter;
+
+                SDL_Log("Jev %s: the mine Constructor at %s saves raw materials for the next mine, it carries %d.",
+                        GetTeamName(), JevAi_FormatPoint(Point(builder->grid_x, builder->grid_y)).c_str(),
+                        builder->storage);
             }
         }
     }
@@ -5396,7 +5670,7 @@ int32_t JevAi::FindSurveyTarget(UnitInfo* unit, Point waypoint, Point& target) c
             }
 
             if (GetDanger(unit, cell, nullptr) > 0 || IsScoutDeathZone(cell) || InAttackerReach(unit, cell) ||
-                IsSurveyLossZone(cell)) {
+                IsSurveyLossZone(cell) || (unit->GetUnitType() == SURVEYOR && InMobileThreatReach(unit, cell))) {
                 unsafe = true;
 
                 continue;
@@ -5520,6 +5794,16 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
 
     ComputeReach(unit);
 
+    std::vector<Point>& trail = m_survey_trail[unit->GetId()];
+
+    if (trail.empty() || !(trail.back() == position)) {
+        trail.push_back(position);
+
+        if (trail.size() > 8) {
+            trail.erase(trail.begin());
+        }
+    }
+
     // the claims of Surveyors that are gone
     for (auto it = m_survey_claims.begin(); it != m_survey_claims.end();) {
         bool alive = false;
@@ -5553,11 +5837,15 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
         return 1;
     };
 
-    // a fuel find within a short walk
+    // a fuel or raw find within a short walk: a deposit's halo raises every second cell for about 4 cells around it
+    // (ResourceAllocator::Optimize), so a raw cell of 4 to 11 points to a richer one 2 cells on, as the classic AI's
+    // survey follows non-zero cells to their unsurveyed neighbours (Fable's review, 2026-11-16; jb17..jd21: rich raw
+    // sites within 24 cells surveyed by turn 50, 0 of 2 on world 0 and 1 of 5 on world 3)
     {
         Point best;
         int32_t best_cost = INT32_MAX;
         int32_t find_value = 0;
+        bool find_raw = false;
         Point find_at;
 
         for (int32_t x = position.x - 6; x <= position.x + 6; ++x) {
@@ -5569,8 +5857,10 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
                 const uint16_t value = ResourceManager_CargoMap[ResourceManager_MapSize.x * y + x];
                 const int32_t amount = value & CARGO_MASK;
 
-                if ((value & surveyed_bit) == 0 || !(value & CARGO_FUEL) || (value & CARGO_GOLD) || amount < 4 ||
-                    amount > 9) {
+                const bool fuel_find = (value & CARGO_FUEL) && amount >= 4 && amount <= 9;
+                const bool raw_find = (value & CARGO_MATERIALS) && amount >= 4 && amount <= 11;
+
+                if ((value & surveyed_bit) == 0 || (value & CARGO_GOLD) || !(fuel_find || raw_find)) {
                     continue;
                 }
 
@@ -5609,6 +5899,7 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
                         best = target;
                         best_cost = cost;
                         find_value = amount;
+                        find_raw = raw_find;
                         find_at = cell;
                     }
                 }
@@ -5616,8 +5907,9 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
         }
 
         if (best_cost != INT32_MAX) {
-            SDL_Log("Jev %s: Surveyor at %s examines a fuel find of %d next to %s.", GetTeamName(),
-                    JevAi_FormatPoint(position).c_str(), find_value, JevAi_FormatPoint(find_at).c_str());
+            SDL_Log("Jev %s: Surveyor at %s examines a %s find of %d next to %s.", GetTeamName(),
+                    JevAi_FormatPoint(position).c_str(), find_raw ? "raw" : "fuel", find_value,
+                    JevAi_FormatPoint(find_at).c_str());
 
             ++m_survey_attempts[find_at.y * ResourceManager_MapSize.x + find_at.x];
 
@@ -5653,6 +5945,15 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
 
                 Point target;
                 const int32_t found = FindSurveyTarget(unit, waypoint, target);
+
+                // the Surveyor stood on the waypoint's cell lately, or next to a blocked one, and the 3x3 still has a
+                // cell it cannot survey from there: done, not walked back to (mock m-b21-w0: [32,33] and [36,32] in turn
+                // for 6 turns; m-b27-w0: 3 cells in turn for 7 turns)
+                if (found == 1 && std::find(trail.begin(), trail.end(), target) != trail.end()) {
+                    m_survey_attempts[waypoint.y * ResourceManager_MapSize.x + waypoint.x] = 4;
+
+                    continue;
+                }
 
                 if (found != 1 || GetReachCost(target) == 0) {
                     waits |= found < 0;
@@ -5700,7 +6001,8 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
                     if (cost > GetReachCost(furthest) && cost <= unit->speed &&
                         Access_IsAccessible(SURVEYOR, m_team, cell.x, cell.y, AccessModifier_SameClassBlocks) &&
                         GetDanger(unit, cell, nullptr) == 0 && !IsScoutDeathZone(cell) &&
-                        !InAttackerReach(unit, cell) && !IsSurveyLossZone(cell)) {
+                        !InAttackerReach(unit, cell) && !IsSurveyLossZone(cell) &&
+                        !InMobileThreatReach(unit, cell)) {
                         furthest = cell;
 
                         break;
@@ -5715,32 +6017,85 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
 
             if (have_first && GetReachCost(furthest) > unit->speed) {
                 Point hop;
-                int32_t hop_distance = JevAi_GetDistance(position, furthest);
                 bool found_hop = false;
+                const auto is_safe_hop = [&](Point cell) {
+                    return GetReachCost(cell) > 0 && GetReachCost(cell) <= unit->speed &&
+                           Access_IsAccessible(SURVEYOR, m_team, cell.x, cell.y, AccessModifier_SameClassBlocks) &&
+                           GetDanger(unit, cell, nullptr) == 0 && !IsScoutDeathZone(cell) &&
+                           !InAttackerReach(unit, cell) && !IsSurveyLossZone(cell) &&
+                           !InMobileThreatReach(unit, cell) &&
+                           std::find(trail.begin(), trail.end(), cell) == trail.end();
+                };
 
-                for (int32_t x = position.x - unit->speed; x <= position.x + unit->speed; ++x) {
-                    for (int32_t y = position.y - unit->speed; y <= position.y + unit->speed; ++y) {
-                        const Point cell(x, y);
-                        const int32_t cost = GetReachCost(cell);
+                // the cell this turn reaches on the cheapest path to the waypoint, walking back from it downhill over
+                // the reach costs: every hop is progress on the path (Fable's review, 2026-11-16; mock m-b21-w0 and
+                // m-b27-w0: the straight-line hop swung between cells next to each other for 6 to 7 turns)
+                if (GetReachCost(furthest) > 0) {
+                    Point cell = furthest;
 
-                        if (cost <= 0 || cost > unit->speed ||
-                            !Access_IsAccessible(SURVEYOR, m_team, x, y, AccessModifier_SameClassBlocks) ||
-                            GetDanger(unit, cell, nullptr) > 0 || IsScoutDeathZone(cell) ||
-                            InAttackerReach(unit, cell) || IsSurveyLossZone(cell)) {
-                            continue;
+                    while (GetReachCost(cell) > unit->speed) {
+                        Point lower = cell;
+
+                        for (int32_t direction = 0; direction < 8; ++direction) {
+                            const Point next(cell.x + DIRECTION_OFFSETS[direction].x,
+                                             cell.y + DIRECTION_OFFSETS[direction].y);
+                            const int32_t cost = GetReachCost(next);
+
+                            if (cost >= 0 && cost < GetReachCost(lower)) {
+                                lower = next;
+                            }
                         }
 
-                        const int32_t distance = JevAi_GetDistance(cell, furthest);
+                        if (lower == cell) {
+                            break;
+                        }
 
-                        if (distance < hop_distance) {
-                            hop = cell;
-                            hop_distance = distance;
-                            found_hop = true;
+                        cell = lower;
+                    }
+
+                    if (is_safe_hop(cell)) {
+                        hop = cell;
+                        found_hop = true;
+                    }
+                }
+
+                // else, around danger on that path, the safe cell nearest the waypoint in a straight line, one the
+                // Surveyor did not stand on lately
+                if (!found_hop) {
+                    int32_t hop_distance = JevAi_GetDistance(position, furthest);
+
+                    for (int32_t x = position.x - unit->speed; x <= position.x + unit->speed; ++x) {
+                        for (int32_t y = position.y - unit->speed; y <= position.y + unit->speed; ++y) {
+                            const Point cell(x, y);
+
+                            if (!is_safe_hop(cell)) {
+                                continue;
+                            }
+
+                            const int32_t distance = JevAi_GetDistance(cell, furthest);
+
+                            if (distance < hop_distance) {
+                                hop = cell;
+                                hop_distance = distance;
+                                found_hop = true;
+                            }
                         }
                     }
                 }
 
                 if (!found_hop) {
+                    // a waypoint with no safe hop toward it counts a try, so that after 4 the side goes on past it;
+                    // before, the claim was dropped and the same side claimed again every turn (Fable's review,
+                    // 2026-11-16: jb17..jb25 world 0 seed 42, a Surveyor stood 4 to 26 of the first 80 turns)
+                    const Point waypoint = waypoints[furthest_index];
+
+                    ++m_survey_attempts[waypoint.y * ResourceManager_MapSize.x + waypoint.x];
+
+                    SDL_Log("Jev %s: Surveyor at %s finds no safe way toward %s on lap %d, %s side (try %d).",
+                            GetTeamName(), JevAi_FormatPoint(position).c_str(), JevAi_FormatPoint(waypoint).c_str(),
+                            claim->second.lap + 1, side_names[claim->second.side],
+                            m_survey_attempts[waypoint.y * ResourceManager_MapSize.x + waypoint.x]);
+
                     have_first = false;
                     waits = true;
 
@@ -5775,7 +6130,9 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
         }
 
         // claim a side: the innermost laps first (a lap further costs about two turns of walking), the side toward the
-        // enemy last; the outer laps only once the first six have nothing open for this Surveyor
+        // enemy last; the outer laps only once the first six have nothing open for this Surveyor; the side toward the
+        // enemy counts as about twice as far out plus 4 laps (Fable's review, 2026-11-16: jd21-200 world 3 seed 103,
+        // the first two Surveyors lost walked the north sides of laps 4 and 5 toward the enemy base 25 cells north)
         Point enemy;
 
         GetEnemyDirection(enemy);
@@ -5837,7 +6194,8 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
 
                     const bool reversed = first_cost[0] < 0 || (first_cost[1] >= 0 && first_cost[1] < first_cost[0]);
                     const int64_t score =
-                        static_cast<int64_t>(reversed ? first_cost[1] : first_cost[0]) + lap * 15 + (side == facing ? 20 : 0);
+                        static_cast<int64_t>(reversed ? first_cost[1] : first_cost[0]) + lap * 15 +
+                        (side == facing ? 60 + lap * 15 : 0);
 
                     if (score < best_score) {
                         best_score = score;
@@ -9080,6 +9438,7 @@ void JevAi::BeginTurn() {
         m_charge = GroupCharge{};
         m_survey_claims.clear();
         m_survey_attempts.clear();
+        m_survey_trail.clear();
         m_survey_center = Point(-1, -1);
         m_mine_saving_turn = -100;
         m_enemy_long_range_seen = false;
@@ -9108,6 +9467,9 @@ void JevAi::BeginTurn() {
         m_interceptors.clear();
         m_defend_spotter = 0;
         m_raid_spotter = 0;
+        m_mine_constructor = 0;
+        m_miner_saving_turn = -100;
+        m_miner_saving_since = -100;
         m_defend_scanner = 0;
         m_raid_scanner = 0;
         m_raiders.clear();
@@ -9568,6 +9930,10 @@ bool JevAi::SetupStrategy() {
     const bool result = NoneAi::SetupStrategy();
 
     if (result) {
+        // no Constructor bought (je30/je31/je32-200: a Constructor with raw materials costs 32 of the 50 credits,
+        // the classic AI's combat unit no longer fits, and world 3's early Tanks killed both Constructors before
+        // the first factory on turns 11 to 63; with the classic AI's Assault Gun or Missile Crawler they held)
+
         static const char* const strategy_names[AI_STRATEGY_MAX] = {
             "random", "defensive", "missiles", "air", "sea", "scout horde", "tank horde", "fast attack",
             "combined arms", "espionage"};
@@ -9758,6 +10124,19 @@ bool JevAi::CheckEndTurn() {
 
             if (m_scripted) {
                 m_scripted = false;
+
+                // a Surveyor that ended a side's walk with movement left goes on this turn, up to the picks limit
+                // (Fable's review, 2026-11-16: about 4.3 cells a turn of its 7, the rest lost at every corner)
+                if (is_idle && m_unit->GetUnitType() == SURVEYOR && m_unit->speed > 0 &&
+                    m_last_action == Action::MOVE && Point(m_unit->grid_x, m_unit->grid_y) != m_move_start &&
+                    ++m_unit_picks < JevAi_MaxPicksPerUnit && !m_units.empty() && m_units.front() == m_unit) {
+                    m_unit = nullptr;
+                    m_last_action = Action::STAY;
+                    m_state = State::SELECT;
+
+                    return false;
+                }
+
                 FinishUnit();
 
                 return false;
@@ -9883,7 +10262,10 @@ bool JevAi::CheckEndTurn() {
                                    option.script == "the base keeps 2 Surveyors";
                         });
 
-                        if (surveyor != m_options.end() && CountOwnUnits(ENGINEER) >= 2) {
+                        // (2026-11-16, all 54 200-turn games: one Surveyor with a lap to turn 40 on worlds 0 and 3; the
+                        // second waited for a second Engineer and came on turns 58 to 62): one Engineer is enough
+                        if (surveyor != m_options.end() &&
+                            (surveyor->script == "the base has no Surveyor" || CountOwnUnits(ENGINEER) >= 1)) {
                             const Option chosen = *surveyor;
 
                             ApplyScripted(chosen, chosen.script.c_str());
@@ -10387,8 +10769,15 @@ bool JevAi::CheckEndTurn() {
                 }
 
                 if (turret != m_options.end()) {
-                    ApplyScripted(*turret, m_enemy_air_seen ? "enemy aircraft were seen"
-                                                            : "air defense over the Eco-spheres before planes come");
+                    const std::vector<Point> remote = GetUncoveredRemoteMines();
+                    const Point at = turret->destination;
+                    const bool for_mine = std::any_of(remote.begin(), remote.end(), [at, this](Point mine) {
+                        return JevAi_GetDistance(at, mine) <= GetAirCoverDistance();
+                    });
+
+                    ApplyScripted(*turret, for_mine            ? "a remote mine needs its Anti Aircraft"
+                                           : m_enemy_air_seen ? "enemy aircraft were seen"
+                                                              : "air defense over the Eco-spheres before planes come");
 
                     return true;
                 }
