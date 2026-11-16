@@ -22,6 +22,11 @@ discipline, one gold mine, range-first upgrades). Raw a turn at turns 60/80: 19/
 ready army), 29-32 (a bought Constructor: world 3 eliminated by early Tanks), 37 (8+ sites to 32 cells: no gain).
 Jev against mock answers on bundle 33: 185.2 against 171.2.
 
+Correction, 19:00 (Fable's review, checked): the raw figures above count switched-off mines. Powered raw at turns
+80/100: bundle 33 23.3/28.4 (rerun 21.9/33.3), bundle 34 29.2/35.4, bundle 35 26.6/26.4, bundle 36 22.6/26.7. The
+gain is bundle 34's; bundles 35-36 gave it back, and world 9 seed 209 regressed under 35-37 (148/151/132 against
+182/158/177): power starved while the mine Constructor's block cleared every other builder script.
+
 ## 2026-11-16: bundles 22 to 25, tried overnight, not kept (200 turns, worlds 0/3/9)
 
 Each against bundle 21 (committed 1b263c6), whose 200-turn runs were 181/alive/186, 196/alive/198 and 200/153/181:
