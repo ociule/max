@@ -138,7 +138,8 @@ def measure(folder):
             buildings = [(int(x), int(y)) for x, y in re.findall(r'at \[(\d+),(\d+)\] complex', text)]
             anti_air_at = [(int(x), int(y)) for x, y in AA_AT.findall(text)]
             if turn in TURNS:
-                mines = re.findall(r'\[mining raw (\d+)/', text)
+                # powered mines only: a switched-off Mining Station mines nothing (Fable's advice, 2026-11-16)
+                mines = re.findall(r'Mining Station \(Power On[^)]*\)\[mining raw (\d+)/', text)
                 jev_at[turn] = {
                     'factories': len(re.findall(r'(?:Heavy|Light) Vehicle Plant \(|Air Units Plant \(|Shipyard \(', text)),
                     'mines': len(mines), 'raw_mined': sum(int(x) for x in mines),

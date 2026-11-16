@@ -46,6 +46,9 @@ def main():
     parser.add_argument('--baseline', required=True)
     parser.add_argument('--candidate', required=True)
     parser.add_argument('--turns', type=int, default=200)
+    parser.add_argument('--margin', type=float, default=5,
+                        help='end-turn margin (5 until 2026-11-16; 8 from the night of 2026-11-16 on, Fable: 18 '
+                             'candidate games against the pooled baseline, within-seed SD 13.6)')
     args = parser.parse_args()
 
     base, cand = games(args.baseline), games(args.candidate)
@@ -68,9 +71,10 @@ def main():
     mean_b, mean_c = total['base'][0] / n, total['cand'][0] / n
     alive_b, alive_c = total['base'][1], total['cand'][1]
     first_b, first_c = total['base'][2], total['cand'][2]
-    if (mean_c - mean_b >= 5 and first_c >= first_b) or (alive_c - alive_b >= 2 and mean_c - mean_b > -5):
+    margin = args.margin
+    if (mean_c - mean_b >= margin and first_c >= first_b) or (alive_c - alive_b >= 2 and mean_c - mean_b > -margin):
         verdict = 'KEEP'
-    elif (mean_b - mean_c >= 5 and alive_c <= alive_b) or alive_b - alive_c >= 2:
+    elif (mean_b - mean_c >= margin and alive_c <= alive_b) or alive_b - alive_c >= 2:
         verdict = 'REJECT'
     else:
         verdict = 'INCONCLUSIVE'
