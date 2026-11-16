@@ -3,6 +3,27 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-16: bundles 22 to 25, tried overnight, not kept (200 turns, worlds 0/3/9)
+
+Each against bundle 21 (committed 1b263c6), whose 200-turn runs were 181/alive/186, 196/alive/198 and 200/153/181:
+mean end turn 188, 3 of 9 games alive at 200, 1 ranked first. Source diffs in `runs/exes/bundleNN-source/`.
+
+- **22**, a Heavy Vehicle Plant per 8 raw mined up to 6, surplus places per 3 raw (jb22/jb22r, $0.105): 190/140/176,
+  196/165/200, mean 178. More plants ordered, not more standing; world 3 lost both times. Rejected.
+- **23**, a Mobile Anti Aircraft escort for each Constructor outside turret cover, at least one per Constructor up to
+  3 (jb23/jb23r, $0.110): 186/182/185, 189/174/167, mean 181; Constructors lost 21 and 13 (bundle 21: 14, 15).
+  Rejected.
+- **24**, 4 more Missile Launchers, up to 12, while ships hit the base on the last 30 turns (jb24/jb24r, $0.108):
+  alive/147/151, alive/174/alive, mean 179, 3 alive, 2 ranked first (world 0 286 points, world 9 715). On world 3
+  the Launchers stood east facing the land attacks while Missile Cruisers shelled the west: no hit on a cruiser.
+- **25**, 24 and Missile Launcher sites scored by the ship attack positions of the last 40 turns they reach
+  (jb25/jb25r/jb25s, $0.156): alive/153/alive (201 and 286 points, ranked first), 200/190/172, 197/143/178; mean 181,
+  2 alive, 2 ranked first; world 3 lost all three times, to enemy Assault Guns (2030 damage on turns 100 to 153 in the
+  first). Survives the cruiser maps 0 and 9 that bundle 21 never held, loses world 3 that bundle 21 holds; not kept.
+
+Noise: the same exe gives world 3 alive at 200 or wiped out on 143 to 153 (bundles 20, 21); three 200-turn runs per
+candidate are the least that separates them. The night's paid batches cost $0.894 in all.
+
 ## 2026-11-16: bundle21 (the cover fires after the target falls; a 4th Eco-sphere waits for the army)
 
 Why (jb18-long200 world 3, collapsed from 19 units against 20 at turn 100 to 3 against 37 at 120): charges rated "a
