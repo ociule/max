@@ -3,6 +3,21 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-16: bundle21 (the cover fires after the target falls; a 4th Eco-sphere waits for the army)
+
+Why (jb18-long200 world 3, collapsed from 19 units against 20 at turn 100 to 3 against 37 at 120): charges rated "a
+fight it wins" lost 3 of 4 chargers against a Missile Launcher and 1 of 2 against a Tank "with 6 enemies covering it":
+EstimateFight stopped when the target fell, so the cover never fired back. World 0 stood with 6 Eco-spheres at turn
+140 and 14 units against 55; classic scores 0 to 34 points, the objective asks for 3 Eco-spheres.
+
+- EstimateFight: after the target falls, the cover still standing fires one more volley.
+- From the 3rd Eco-sphere (standing or ordered), a new one waits until the Defend group has no open place and the base
+  stores 60 raw materials.
+
+200 turns: jb21-long200 ($0.060) world 3 alive at turn 200, ranked first, 303 points; worlds 0 and 9 wiped out on
+181/186. Rerun jb21r-long200 ($0.064): world 3 alive at 200 (ranked second, its Eco-spheres lost late), 0 and 9 on
+196/198. Mean end turn 194 over the two runs against 179 for bundle 20's two (198/200/179, 161/143/190). Kept.
+
 ## 2026-11-16: bundle20 (19b, and no build sites under known enemy fire or where builders were just lost)
 
 Why (jb19b-120 world 3): an enemy Missile Launcher of range 11 killed 4 Engineers on the same cell [59,58], 11 cells

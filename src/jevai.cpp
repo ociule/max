@@ -81,6 +81,8 @@ static constexpr int32_t JevAi_MaxAntiAirTurrets = 10;
 static constexpr int32_t JevAi_MaxRadars = 4;
 /// Radars over the base's defenses beyond JevAi_MaxRadars: turrets see 4 cells and fire 6 to 11.
 static constexpr int32_t JevAi_SpotterRadars = 4;
+/// Eco-spheres before the army comes first: the objective's 3 (DEFENSE-LOOP-PLAN.md, pass rule).
+static constexpr int32_t JevAi_EcoSpheresBeforeArmy = 3;
 
 /// Air defense before any plane is seen: two Anti Aircraft turrets over the Eco-spheres from this turn on; 0 turns it
 /// off (the user, 2026-11-15, "ok go" to the proposal; j14/j15-long200: planes in all 6 games on turns 80 to 100, in
@@ -3780,6 +3782,30 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 }
             }
 
+            // the objective is alive at turn 200 with 3 Eco-spheres and ranked first; classic scores few points (jb18:
+            // 0 to 34 at turn 120), so a fourth waits until the Defend group is full and raw materials pile up: the
+            // army they cost is what loses the base (jb18-long200 world 0: 6 Eco-spheres at turn 140, 14 units to 55)
+            if (unit_type == GREENHSE) {
+                const int32_t eco_spheres = CountOwnUnits(GREENHSE) + CountPendingSites(GREENHSE);
+
+                int32_t anti_air = 0;
+                const int32_t combat = CountDefenders(&anti_air) - anti_air;
+                const int32_t open_places =
+                    m_defend_size + m_surplus_places - combat - CountInProduction(true, false, false);
+
+                if (eco_spheres >= JevAi_EcoSpheresBeforeArmy && (open_places > 0 || base_stock.raw < 60)) {
+                    if (GameManager_TurnCounter != m_eco_pacing_logged) {
+                        m_eco_pacing_logged = GameManager_TurnCounter;
+
+                        SDL_Log("Jev %s: a new Eco-sphere waits: %d stand or are being built, the Defend group has %d "
+                                "open places and the base stores %d raw materials.",
+                                GetTeamName(), eco_spheres, open_places, base_stock.raw);
+                    }
+
+                    continue;
+                }
+            }
+
         } else if (unit_type == COMMTWR) {
             // gold buys upgrades only through a Gold Refinery: one, once a factory stands, when the base's mines can
             // give it its gold and power is spare (j7-groups4: Jev mined gold and never spent it)
@@ -7083,6 +7109,13 @@ JevAi::Fight JevAi::EstimateFight(UnitInfo* unit, UnitInfo* target, Point end, i
         if (standing(theirs)) {
             volley(theirs, ours, enemy_scale);
         }
+    }
+
+    // the cover does not stop when the target falls: the chargers stand in its reach for its next volley (jb18-long200
+    // world 3: "a fight it wins" against a Tank with 6 enemies covering it, 1 of 2 chargers left; against a Missile
+    // Launcher, 1 of 4)
+    if (theirs.front().hits <= 0 && standing(ours) && standing(theirs)) {
+        volley(theirs, ours, enemy_scale);
     }
 
     Fight fight{};
