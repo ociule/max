@@ -349,8 +349,11 @@ class JevAi final : public NoneAi {
     /// How often a Surveyor was sent to a waypoint or find it reaches this turn; after 4 it is given up (mock
     /// m-b16a-w0: sent between two waypoints for 20 turns, one of them never finished).
     std::map<int32_t, int32_t> m_survey_attempts;
+    /// The last turn a try was counted for each waypoint: one a turn, and they fade after 15 turns.
+    std::map<int32_t, int32_t> m_survey_attempt_turns;
     /// Each Surveyor's last cells: a waypoint whose target it stood on lately is done, not walked back to.
     std::map<uint16_t, std::vector<Point>> m_survey_trail;
+    void CountSurveyTry(Point waypoint);
     bool IsSurveyWaypointPending(Point waypoint) const;
     /// Where Surveyors were lost and when: their stretch of lap is kept for later for 30 turns.
     std::vector<std::pair<Point, int32_t>> m_survey_losses;
@@ -428,6 +431,7 @@ class JevAi final : public NoneAi {
     int32_t GetDistanceToOwnBuilder(Point point) const;
     bool TouchesBase(ResourceID unit_type, Point site) const;
     int32_t CountPendingSites(ResourceID unit_type) const;
+    bool FindFirstRadarSite(UnitInfo* builder, Point& site) const;
     bool FindRadarSite(UnitInfo* builder, Point& site, int32_t& gain) const;
     /// Own defenses that fire farther than they see, standing or being built, that no Radar sees around (scan less
     /// their range); the base's spotter is the Radar (jb17-long200 world 3: no Radar, 54 plane strikes inside Anti

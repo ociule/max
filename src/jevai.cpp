@@ -610,8 +610,10 @@ bool JevAi::InMobileThreatReach(UnitInfo* unit, Point point) const {
             continue;
         }
 
+        // range and half the speed (Fable's second review: range and the whole speed, about 15 cells for a Scout,
+        // left Surveyors standing for 21 to 322 turns a game after turn 40, unable to walk out of it)
         const int32_t reach = enemy.GetBaseValues()->GetAttribute(ATTRIB_RANGE) +
-                              enemy.GetBaseValues()->GetAttribute(ATTRIB_SPEED);
+                              enemy.GetBaseValues()->GetAttribute(ATTRIB_SPEED) / 2;
 
         if (Access_GetSquaredDistance(point, Point(enemy.grid_x, enemy.grid_y)) <= reach * reach) {
             return true;
@@ -1389,6 +1391,16 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
     const double toward_y = enemy.y - base.y;
     const double toward_length = std::max(1.0, std::sqrt(toward_x * toward_x + toward_y * toward_y));
 
+    Cargo base_mining;
+    Cargo base_mining_capacity;
+
+    if (Complex* complex = GetEconomyComplex()) {
+        complex->GetCargoMining(base_mining, base_mining_capacity);
+    }
+
+    const bool gold_wanted = CountOwnUnits(MININGST) >= 3 && CountOwnUnits(COMMTWR) == 0 &&
+                             base_mining_capacity.gold < Cargo_GetGoldConsumptionRate(COMMTWR);
+
     for (int32_t x = base.x - search_radius; x <= base.x + search_radius; ++x) {
         for (int32_t y = base.y - search_radius; y <= base.y + search_radius; ++y) {
             const Point site(x, y);
@@ -1411,7 +1423,7 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
             std::vector<Point> path;
 
             // a far site only when rich: the line of connectors costs and the search costs time
-            if (JevAi_GetDistance(base, site) > 14 && raw < 10) {
+            if (JevAi_GetDistance(base, site) > 14 && raw < 10 && !(gold_wanted && gold >= 4)) {
                 continue;
             }
 
@@ -1419,7 +1431,7 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
             // on rich raw games there's plenty of 15+ raw sites"), 5 to 7 only while no 8+ site is known (the user's
             // pick when jd28-200 stalled at 2 mines: at medium raw 1 to 5 sites of 8+ lie within 24 cells); a fuel
             // mine for the power is the exception
-            if (!fuel_first && raw < 5) {
+            if (!fuel_first && raw < 5 && !(gold_wanted && gold >= 4)) {
                 continue;
             }
 
@@ -1432,8 +1444,11 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
             // cells toward the enemy beyond the base's middle cost a point each
             const double toward = ((site.x - base.x) * toward_x + (site.y - base.y) * toward_y) / toward_length;
 
-            // tiers first: 15+, then 8+, then 5 to 7, whatever the distance; within a tier the richest and nearest
-            const int32_t tier = fuel_first ? 0 : raw >= 15 ? 200 : raw >= 8 ? 100 : 0;
+            // tiers first: 15+, then 8+, then 5 to 7, whatever the distance; within a tier the richest and nearest;
+            // one gold mine ahead of them once 3 mines stand and no Gold Refinery can run (je35-200: no refinery in 7
+            // of 9 games, Jev's mines carry 0 to 1 gold, a refinery burns 5; the classic AI had 2 to 6 and upgraded its
+            // Missile Crawlers and Cruisers to range 13 to 16)
+            const int32_t tier = fuel_first ? 0 : (gold_wanted && gold >= 4) ? 300 : raw >= 15 ? 200 : raw >= 8 ? 100 : 0;
 
             candidates.push_back({tier + (fuel_first ? raw + fuel * 3 : raw * 2 + fuel) + gold / 2 -
                                       static_cast<int32_t>(path.size()) / 2 - std::max(0, static_cast<int32_t>(toward)),
@@ -2185,6 +2200,47 @@ int32_t JevAi::CountPendingSites(ResourceID unit_type) const {
     return count;
 }
 
+bool JevAi::FindFirstRadarSite(UnitInfo* builder, Point& site) const {
+    // 2 to 6 cells from the base's middle, as far toward the enemy as a free site goes (the map center when the enemy
+    // is not known yet), nearest the middle among equals
+    Point base;
+    int32_t extent = 0;
+    Point enemy;
+
+    if (!GetBaseCenter(base, extent) && !GetBasePosition(base)) {
+        return false;
+    }
+
+    GetEnemyDirection(enemy);
+
+    const double toward_x = enemy.x - base.x;
+    const double toward_y = enemy.y - base.y;
+    const double toward_length = std::max(1.0, std::sqrt(toward_x * toward_x + toward_y * toward_y));
+    double best = -1e9;
+
+    for (int32_t x = base.x - 6; x <= base.x + 6; ++x) {
+        for (int32_t y = base.y - 6; y <= base.y + 6; ++y) {
+            const Point cell(x, y);
+            const int32_t distance = JevAi_GetDistance(base, cell);
+
+            if (distance < 2 || distance > 6 || !JevAi_IsInsideMap(cell) ||
+                !JevAi_IsSiteFree(m_team, RADAR, cell, builder) || !LeavesExits(RADAR, cell) ||
+                InKnownBuildingReach(cell, Point(-1, -1))) {
+                continue;
+            }
+
+            const double score = ((x - base.x) * toward_x + (y - base.y) * toward_y) / toward_length - distance * 0.1;
+
+            if (score > best) {
+                best = score;
+                site = cell;
+            }
+        }
+    }
+
+    return best > -1e9;
+}
+
 bool JevAi::FindRadarSite(UnitInfo* builder, Point& site, int32_t& gain) const {
     // a site on the base's edge that sees most of the ground around the base no other Radar sees; false when the
     // best adds too little
@@ -2716,16 +2772,24 @@ void JevAi::BalanceEconomy() {
         int32_t generators = 0;
         // Power Stations burn 6 fuel for 6 power; their fuel is kept like the generators' (review 2026-11-14)
         int32_t stations = 0;
+        // the power the complex's buildings want, those switched off for want of power included
+        int32_t demand = 0;
 
         for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
              ++it) {
             if ((*it).GetComplex() == complex && (*it).hits > 0 && (*it).GetOrder() != ORDER_IDLE) {
                 generators += (*it).GetUnitType() == POWGEN;
                 stations += (*it).GetUnitType() == POWERSTN;
+                demand += std::max(0, Cargo_GetPowerConsumptionRate((*it).GetUnitType()));
             }
         }
 
-        int32_t fuel_needed = generators * generator_fuel + stations * Cargo_GetFuelConsumptionRate(POWERSTN);
+        // fuel only for the generators the demand needs, and one spare (Fable's build order review, 2026-11-16:
+        // every generator that stood took 2 fuel, 3 to 4 generators for a demand of 1 to 2, the landing mine fell
+        // from 12 raw a turn to 8 in every je33-200 game)
+        const int32_t generators_needed =
+            std::clamp(demand + 1 + Cargo_GetPowerConsumptionRate(POWERSTN) * stations, 0, generators);
+        int32_t fuel_needed = generators_needed * generator_fuel + stations * Cargo_GetFuelConsumptionRate(POWERSTN);
         int32_t fuel_mined = 0;
         // a Gold Refinery turns gold into credits: its gold comes right after the generators' fuel
         int32_t gold_needed = 0;
@@ -2808,10 +2872,21 @@ void JevAi::BalanceEconomy() {
             }
         }
 
+        // generators beyond the demand go off: their fuel is mined as raw materials instead
+        for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
+             it != it_end && generators_on > generators_needed; ++it) {
+            if ((*it).GetComplex() == complex && (*it).GetUnitType() == POWGEN && (*it).hits > 0 &&
+                (*it).GetOrder() == ORDER_POWER_ON) {
+                UnitsManager_SetNewOrder(it->Get(), ORDER_POWER_OFF, ORDER_STATE_INIT);
+
+                --generators_on;
+            }
+        }
+
         for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
              ++it) {
             if ((*it).GetComplex() == complex && (*it).GetUnitType() == POWGEN && (*it).hits > 0 &&
-                (*it).GetOrder() == ORDER_POWER_OFF &&
+                (*it).GetOrder() == ORDER_POWER_OFF && generators_on < generators_needed &&
                 fuel_mined >= station_fuel_on + (generators_on + 1) * generator_fuel) {
                 UnitsManager_SetNewOrder(it->Get(), ORDER_POWER_ON, ORDER_STATE_INIT);
 
@@ -3985,7 +4060,14 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             // Engineers walked to a Radar 9 turns away the turn before the first plane was seen)
             // first the spotter: a Radar inside the base where defenses fire farther than anything sees, whatever the
             // Engineers do (jb17-long200 world 3: 0 to 2 free Engineers, no Radar all game, the Anti Aircraft blind)
-            if (factories > 0 && CountOwnUnits(RADAR) + CountPendingSites(RADAR) < JevAi_MaxRadars + JevAi_SpotterRadars &&
+            if (CountOwnUnits(RADAR) + CountPendingSites(RADAR) == 0 && GameManager_TurnCounter >= 3 &&
+                FindFirstRadarSite(builder, found_site)) {
+                // the base's first Radar in every game, a little toward the enemy (the user, 2026-11-16: "a radar
+                // should be built anyway, even if not threatened, preferrably a bit towards the enemy, if one has
+                // an idea"; je33-200: the first Radar came on turns 9 to 51)
+                radar_gain = 0;
+
+            } else if (factories > 0 && CountOwnUnits(RADAR) + CountPendingSites(RADAR) < JevAi_MaxRadars + JevAi_SpotterRadars &&
                 FindSpotterRadarSite(builder, found_site, spotter_radar_covers)) {
                 radar_gain = 0;
 
@@ -4002,7 +4084,10 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
 
         } else if (unit_type == ADUMP) {
             // raw materials mined while the base storage is full are lost
+            // two until the first factory stands (the user, 2026-11-16: "that's a lot of storage units, aren't 2
+            // enough?"; je33-200: 3 to 4 by turn 18, world 0 seed 42 held 40 raw of 175 at turn 15)
             if (base_capacity.raw == 0 || base_stock.raw * 5 < base_capacity.raw * 4 ||
+                (factories == 0 && CountOwnUnits(ADUMP) + CountPendingSites(ADUMP) >= 2) ||
                 !FindBuildSite(builder, unit_type, found_site)) {
                 continue;
             }
@@ -4374,6 +4459,10 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             } else if (unit_type == GREENHSE && !HasOrBuilds(GREENHSE) && HasOrBuilds(LANDPLT)) {
                 m_options.back().script = "the first Eco-sphere";
 
+            } else if (unit_type == RADAR && CountOwnUnits(RADAR) + CountPendingSites(RADAR) == 0 &&
+                       GameManager_TurnCounter >= 3) {
+                m_options.back().script = "the base's first Radar";
+
             } else if (unit_type == RADAR && spotter_radar_covers > 0) {
                 m_options.back().script = "the defenses cannot see what they can hit";
 
@@ -4535,6 +4624,27 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                         "turn.",
                         GetTeamName(), JevAi_FormatPoint(Point(builder->grid_x, builder->grid_y)).c_str(), mining.raw);
             }
+        }
+    }
+
+    // one armed building as insurance: a team with no armed unit or building, no working factory and not both a
+    // Constructor and an Engineer is out (src/scripter.cpp HasAttackPower, HasProductionInfrastructure,
+    // HasConstructionInfrastructure); je31/je32-200 world 3 was eliminated on turn 11 when its one Tank died
+    if (builder->GetUnitType() == ENGINEER && GameManager_TurnCounter >= 3 &&
+        CountOwnUnits(GUNTURRT) + CountPendingSites(GUNTURRT) + CountOwnUnits(ARTYTRRT) + CountPendingSites(ARTYTRRT) +
+                CountOwnUnits(ANTIMSSL) + CountPendingSites(ANTIMSSL) ==
+            0) {
+        auto turret = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
+            return option.action == Action::BUILD && option.unit_type == GUNTURRT;
+        });
+
+        if (turret != m_options.end()) {
+            for (Option& option : m_options) {
+                option.script.clear();
+            }
+
+            turret->script = "one armed building keeps the team in the game";
+            std::rotate(m_options.begin(), turret, turret + 1);
         }
     }
 
@@ -5376,6 +5486,38 @@ int32_t JevAi::ScriptDefender(UnitInfo* unit) {
         }
     }
 
+    // until the first factory stands the combat units guard the Constructors' sites: a team with no Constructor and
+    // no factory is out (je31/je32-200 world 3: early Tanks killed both Constructors at the base on turn 11)
+    if (CountOwnUnits(LANDPLT) == 0 && CountOwnUnits(LIGHTPLT) == 0) {
+        Point guard;
+        int32_t guard_distance = INT32_MAX;
+
+        for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+             it != it_end; ++it) {
+            if ((*it).team != m_team || (*it).hits == 0 || (*it).GetUnitType() != CONSTRCT) {
+                continue;
+            }
+
+            Point at((*it).grid_x, (*it).grid_y);
+            const uint32_t id = (*it).GetId();
+            const auto site = std::find_if(m_sites.begin(), m_sites.end(),
+                                           [id](const Site& pending) { return pending.unit_id == id; });
+
+            if (site != m_sites.end()) {
+                at = site->site;
+            }
+
+            if (JevAi_GetDistance(position, at) < guard_distance) {
+                guard = at;
+                guard_distance = JevAi_GetDistance(position, at);
+            }
+        }
+
+        if (guard_distance != INT32_MAX) {
+            return ScriptToPost(unit, guard, "the builders' guard");
+        }
+    }
+
     if (!GetThreatAnchor(anchor, origin, enemy_known)) {
         return 0;
     }
@@ -5573,6 +5715,7 @@ bool JevAi::GetSurveyCenter(Point& center) {
         m_survey_center = middle;
         m_survey_claims.clear();
         m_survey_attempts.clear();
+        m_survey_attempt_turns.clear();
     }
 
     center = m_survey_center;
@@ -5626,6 +5769,19 @@ bool JevAi::IsSurveyWaypointOpen(Point waypoint) const {
     }
 
     return false;
+}
+
+void JevAi::CountSurveyTry(Point waypoint) {
+    // one try a waypoint a turn, whichever Surveyor counts it
+    const int32_t key = waypoint.y * ResourceManager_MapSize.x + waypoint.x;
+    const auto last = m_survey_attempt_turns.find(key);
+
+    if (last != m_survey_attempt_turns.end() && last->second == GameManager_TurnCounter) {
+        return;
+    }
+
+    ++m_survey_attempts[key];
+    m_survey_attempt_turns[key] = GameManager_TurnCounter;
 }
 
 bool JevAi::IsSurveyWaypointPending(Point waypoint) const {
@@ -5918,6 +6074,20 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
     }
 
     bool waits = false;
+    // the side just found blocked is not claimed again in the same call (Fable's second review: two tries a call)
+    SurveyClaim blocked_claim{};
+    bool has_blocked_claim = false;
+
+    // tries fade: a waypoint blocked 15 turns ago is tried again
+    for (auto it = m_survey_attempt_turns.begin(); it != m_survey_attempt_turns.end();) {
+        if (GameManager_TurnCounter - it->second > 15) {
+            m_survey_attempts.erase(it->first);
+            it = m_survey_attempt_turns.erase(it);
+
+        } else {
+            ++it;
+        }
+    }
 
     for (int32_t attempt = 0; attempt < 2; ++attempt) {
         // walk its own side: as far along as this turn's movement goes, stopping before a waypoint in danger
@@ -6086,10 +6256,17 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
                 if (!found_hop) {
                     // a waypoint with no safe hop toward it counts a try, so that after 4 the side goes on past it;
                     // before, the claim was dropped and the same side claimed again every turn (Fable's review,
-                    // 2026-11-16: jb17..jb25 world 0 seed 42, a Surveyor stood 4 to 26 of the first 80 turns)
+                    // 2026-11-16: jb17..jb25 world 0 seed 42, a Surveyor stood 4 to 26 of the first 80 turns). One
+                    // try a turn, none when the Surveyor only ran out of movement, and tries fade after 15 turns
+                    // (Fable's second review: 8 to 25 waypoints a game closed for good, two thirds never approached)
                     const Point waypoint = waypoints[furthest_index];
 
-                    ++m_survey_attempts[waypoint.y * ResourceManager_MapSize.x + waypoint.x];
+                    if (unit->speed >= unit->GetBaseValues()->GetAttribute(ATTRIB_SPEED)) {
+                        CountSurveyTry(waypoint);
+                    }
+
+                    blocked_claim = claim->second;
+                    has_blocked_claim = true;
 
                     SDL_Log("Jev %s: Surveyor at %s finds no safe way toward %s on lap %d, %s side (try %d).",
                             GetTeamName(), JevAi_FormatPoint(position).c_str(), JevAi_FormatPoint(waypoint).c_str(),
@@ -6110,9 +6287,7 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
 
                 // a waypoint reached this turn that stays open after 4 tries is given up
                 if (!hopping && GetReachCost(furthest) <= unit->speed) {
-                    const Point waypoint = waypoints[furthest_index];
-
-                    ++m_survey_attempts[waypoint.y * ResourceManager_MapSize.x + waypoint.x];
+                    CountSurveyTry(waypoints[furthest_index]);
                 }
 
                 SDL_Log("Jev %s: Surveyor at %s follows lap %d, %s side, toward %s.", GetTeamName(),
@@ -6158,6 +6333,10 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
             for (int32_t lap = outer ? JevAi_SurveyCoreLaps : 0; lap < (outer ? JevAi_SurveyLaps : JevAi_SurveyCoreLaps);
                  ++lap) {
                 for (int32_t side = 0; side < 4; ++side) {
+                    if (has_blocked_claim && blocked_claim.lap == lap && blocked_claim.side == side) {
+                        continue;
+                    }
+
                     if (std::any_of(m_survey_claims.begin(), m_survey_claims.end(), [unit, lap, side](const auto& other) {
                             return other.first != unit->GetId() && other.second.lap == lap && other.second.side == side;
                         })) {
@@ -6194,8 +6373,8 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
 
                     const bool reversed = first_cost[0] < 0 || (first_cost[1] >= 0 && first_cost[1] < first_cost[0]);
                     const int64_t score =
-                        static_cast<int64_t>(reversed ? first_cost[1] : first_cost[0]) + lap * 15 +
-                        (side == facing ? 60 + lap * 15 : 0);
+                        static_cast<int64_t>(reversed ? first_cost[1] : first_cost[0]) + lap * 6 +
+                        (side == facing && lap >= 3 ? 30 + (lap - 3) * 15 : 0);
 
                     if (score < best_score) {
                         best_score = score;
@@ -6292,6 +6471,71 @@ void JevAi::SpendGold() {
     int32_t gold = team_units->GetGold();
     const int32_t tank_range =
         UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], TANK)->GetAttribute(ATTRIB_RANGE);
+
+    // range first while the enemy outranges the long range defense: its Missile Crawlers and Cruisers fired from up to
+    // 16 cells (je34/je35-200, the last 30 turns of lost bases), a Missile Launcher reaches 11; the credits are saved
+    // for the range of the Missile Launchers and Missile Crawlers rather than spent on cheap hits (je35-200: 48 and 60
+    // upgrades bought in the two games with a Gold Refinery, one of them range)
+    {
+        const int32_t launcher_range =
+            UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], ANTIMSSL)->GetAttribute(ATTRIB_RANGE);
+        int32_t enemy_range = 0;
+
+        for (const Attack& attack : m_attacks) {
+            if (GameManager_TurnCounter - attack.turn <= 40 && !(ResourceManager_GetUnit(attack.unit_type).GetFlags() &
+                                                                  (MOBILE_AIR_UNIT))) {
+                enemy_range = std::max(enemy_range, attack.range);
+            }
+        }
+
+        if (enemy_range > launcher_range) {
+            bool saving = false;
+
+            for (const ResourceID unit_type : {ANTIMSSL, MISSLLCH}) {
+                if (CountOwnUnits(unit_type) == 0) {
+                    continue;
+                }
+
+                const int32_t cost = TeamUnits_GetUpgradeCost(m_team, unit_type, ATTRIB_RANGE);
+
+                if (cost <= 0) {
+                    continue;
+                }
+
+                if (cost > gold) {
+                    saving = true;
+
+                    continue;
+                }
+
+                SmartPointer<UnitValues> unit_values(
+                    UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], unit_type));
+                const int32_t level = TeamUnits_UpgradeOffsetFactor(m_team, unit_type, ATTRIB_RANGE);
+
+                unit_values = new (std::nothrow) UnitValues(*unit_values);
+                unit_values->UpdateVersion();
+                unit_values->MarkAsNotInUse();
+                unit_values->AddAttribute(ATTRIB_RANGE, level);
+                team_units->SetCurrentUnitValues(unit_type, *unit_values);
+
+                gold -= cost;
+                team_units->SetGold(gold);
+                UnitsManager_TeamInfo[m_team].stats_gold_spent_on_upgrades += cost;
+
+                if (Remote_IsNetworkGame) {
+                    Remote_SendNetPacket_10(m_team, unit_type);
+                    Remote_SendNetPacket_09(m_team);
+                }
+
+                SDL_Log("Jev %s: upgrade, no question: %s range +%d for %d credits, %d left (the enemy fires from %d).",
+                        GetTeamName(), JevAi_GetTypeName(unit_type).c_str(), level, cost, gold, enemy_range);
+            }
+
+            if (saving) {
+                return;
+            }
+        }
+    }
 
     while (gold > 0) {
         std::map<ResourceID, int32_t> counts;
@@ -9438,6 +9682,7 @@ void JevAi::BeginTurn() {
         m_charge = GroupCharge{};
         m_survey_claims.clear();
         m_survey_attempts.clear();
+        m_survey_attempt_turns.clear();
         m_survey_trail.clear();
         m_survey_center = Point(-1, -1);
         m_mine_saving_turn = -100;
@@ -10581,9 +10826,40 @@ bool JevAi::CheckEndTurn() {
                 return true;
             }
 
+            bool plant_topup_waits = false;
+
             if (JevAi_IsBuilder(m_unit->GetUnitType())) {
                 AddBuildOptions(&*m_unit);
                 AddRefillOptions(&*m_unit);
+
+                // the first Heavy Vehicle Plant at the fast order: the Constructor loads to its full 60 from the base
+                // first, which mines 8 a turn from turn 1 with room for 25 (20 turns -> 15, 16 -> 9 for some clans;
+                // the user, 2026-11-16: "4x 15 turns needs 60 raw for a heavy plant"; je33-200: 44 to 72 raw lost by
+                // turn 15 while the Constructor built at x1 from its 40); 5 turns at most
+                if (m_unit->GetUnitType() == CONSTRCT && !HasOrBuilds(LANDPLT) && GameManager_TurnCounter <= 5 &&
+                    IsRichestConstructor(&*m_unit) &&
+                    m_unit->storage < m_unit->GetBaseValues()->GetAttribute(ATTRIB_STORAGE)) {
+                    m_options.erase(std::remove_if(m_options.begin(), m_options.end(),
+                                                   [](const Option& option) { return option.action == Action::BUILD; }),
+                                    m_options.end());
+
+                    auto load = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
+                        return option.data.value("action", "") == "refill";
+                    });
+
+                    if (load == m_options.end()) {
+                        load = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
+                            return option.data.value("action", "") == "go_refill";
+                        });
+                    }
+
+                    if (load != m_options.end()) {
+                        load->script = "tops up for the Heavy Vehicle Plant at the fast order";
+
+                    } else {
+                        plant_topup_waits = true;
+                    }
+                }
 
                 // a Constructor saves up for a mine: Engineers take no raw materials from the base for builds of
                 // their own choosing (j16-b15-long200 world 0); loads for air defense that is due still go
@@ -10619,6 +10895,10 @@ bool JevAi::CheckEndTurn() {
                                  "stay where it is for the rest of this turn, danger " + std::to_string(danger_here),
                                  -danger_here * 10,
                                  {{"action", "stay"}, {"danger", danger_here}}});
+
+            if (plant_topup_waits) {
+                m_options.back().script = "waits for raw materials for the Heavy Vehicle Plant at the fast order";
+            }
 
             // aircraft strike on the enemy's turn: the danger now does not show them (j12-bundle12 world 9: Assault
             // Guns chose to stay at danger 18 and were killed by Ground Attack Planes)
@@ -10805,6 +11085,39 @@ bool JevAi::CheckEndTurn() {
 
                         return true;
                     }
+                }
+            }
+
+            // raw discipline: while the base mines under 20 raw materials a turn and no enemy was seen within 15 cells
+            // of it on the last 10 turns, an Engineer builds no turret, Artillery or Missile Launcher of its own
+            // choosing (Fable's build order review, 2026-11-16: je33-200 world 0 seed 42 and world 3 seed 7 spent 90 to
+            // 98 raw materials on them by turn 38 while mining 8 a turn, about four mines); scripted ones still go
+            if (m_unit->GetUnitType() == ENGINEER) {
+                Cargo mining;
+                Cargo mining_capacity;
+                Point center;
+                int32_t extent = 0;
+
+                if (Complex* base = GetEconomyComplex()) {
+                    base->GetCargoMining(mining, mining_capacity);
+                }
+
+                const bool have_center = GetBaseCenter(center, extent) || GetBasePosition(center);
+                const bool enemy_near =
+                    !have_center || std::any_of(m_sightings.begin(), m_sightings.end(), [&](const Sighting& sighting) {
+                        return GameManager_TurnCounter - sighting.turn <= 10 &&
+                               JevAi_GetDistance(sighting.at, center) <= extent + 15;
+                    });
+
+                if (mining.raw < 20 && !enemy_near) {
+                    m_options.erase(std::remove_if(m_options.begin(), m_options.end(),
+                                                   [](const Option& option) {
+                                                       return option.action == Action::BUILD && option.script.empty() &&
+                                                              (option.unit_type == GUNTURRT ||
+                                                               option.unit_type == ARTYTRRT ||
+                                                               option.unit_type == ANTIMSSL);
+                                                   }),
+                                    m_options.end());
                 }
             }
 
