@@ -3,6 +3,25 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-16 day: bundles 26 to 37, mine-first economy (200 turns, worlds 0/3/9, 3 seeds each)
+
+Test changes: a reply cache in the bridge (`--cache`), three seeds per world instead of reruns, the paired
+survival gate `tools/jev_survival.py`, and from 13:00 normal resource levels (raw, fuel, gold 1; the slots had raw
+medium, fuel poor, gold rich). Same-seed games differ from turn 1: Jev's near-tied answers and the classic AI's
+wall-clock thinking budget.
+
+Paid batches (cost from the bridge log): jd-det $0.023, jd21 $0.091, jd26 $0.157, jd27 $0.130, jd28 $0.126,
+je21 $0.151, je30 $0.099, je31 $0.086, je32 $0.126, je33 $0.124, je34 $0.121, je35 $0.099, je36 $0.103,
+je33r $0.117, je37 $0.096: $1.649 of the user's $2.00.
+
+Kept and committed: be57e01 (bundle 33: mine Constructor, mine tiers 15+/8+/5-7, survey fixes, remote mine
+Anti Aircraft; KEEP 179.7 -> 185.2 against bundle 21) and c1962c1 (bundles 34-36: plant top-up to 60 at the fast
+order, fuel by demand, first Radar, insurance Gun Turret, builders' guard, Fable's survey order fixes, Engineer raw
+discipline, one gold mine, range-first upgrades). Raw a turn at turns 60/80: 19/26 (bundle 33, two runs) -> 24/33
+(bundle 35); survival level (the bundle 33 rerun moved 3.3 turns by itself). Not kept: 26 (ship Launchers with a
+ready army), 29-32 (a bought Constructor: world 3 eliminated by early Tanks), 37 (8+ sites to 32 cells: no gain).
+Jev against mock answers on bundle 33: 185.2 against 171.2.
+
 ## 2026-11-16: bundles 22 to 25, tried overnight, not kept (200 turns, worlds 0/3/9)
 
 Each against bundle 21 (committed 1b263c6), whose 200-turn runs were 181/alive/186, 196/alive/198 and 200/153/181:
