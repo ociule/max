@@ -1391,16 +1391,6 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
     const double toward_y = enemy.y - base.y;
     const double toward_length = std::max(1.0, std::sqrt(toward_x * toward_x + toward_y * toward_y));
 
-    Cargo base_mining;
-    Cargo base_mining_capacity;
-
-    if (Complex* complex = GetEconomyComplex()) {
-        complex->GetCargoMining(base_mining, base_mining_capacity);
-    }
-
-    const bool gold_wanted = CountOwnUnits(MININGST) >= 3 && CountOwnUnits(COMMTWR) == 0 &&
-                             base_mining_capacity.gold < Cargo_GetGoldConsumptionRate(COMMTWR);
-
     for (int32_t x = base.x - search_radius; x <= base.x + search_radius; ++x) {
         for (int32_t y = base.y - search_radius; y <= base.y + search_radius; ++y) {
             const Point site(x, y);
@@ -1423,7 +1413,7 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
             std::vector<Point> path;
 
             // a far site only when rich: the line of connectors costs and the search costs time
-            if (JevAi_GetDistance(base, site) > 14 && raw < 10 && !(gold_wanted && gold >= 4)) {
+            if (JevAi_GetDistance(base, site) > 14 && raw < 10) {
                 continue;
             }
 
@@ -1431,7 +1421,14 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
             // on rich raw games there's plenty of 15+ raw sites"), 5 to 7 only while no 8+ site is known (the user's
             // pick when jd28-200 stalled at 2 mines: at medium raw 1 to 5 sites of 8+ lie within 24 cells); a fuel
             // mine for the power is the exception
-            if (!fuel_first && raw < 5 && !(gold_wanted && gold >= 4)) {
+            if (!fuel_first && raw < 5) {
+                continue;
+            }
+
+            // a fuel-first mine needs 6 fuel or a raw site: a mine draws 1 power and 3 fuel runs one generator (Fable's
+            // advice: 12 of about 100 je35/je36 mine orders were on raw 0 and fuel 2 to 3; four Constructors died
+            // walking to such sites in je36 world 0 seed 202)
+            if (fuel_first && fuel < 6 && raw < 5) {
                 continue;
             }
 
@@ -1444,11 +1441,8 @@ std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) cons
             // cells toward the enemy beyond the base's middle cost a point each
             const double toward = ((site.x - base.x) * toward_x + (site.y - base.y) * toward_y) / toward_length;
 
-            // tiers first: 15+, then 8+, then 5 to 7, whatever the distance; within a tier the richest and nearest;
-            // one gold mine ahead of them once 3 mines stand and no Gold Refinery can run (je35-200: no refinery in 7
-            // of 9 games, Jev's mines carry 0 to 1 gold, a refinery burns 5; the classic AI had 2 to 6 and upgraded its
-            // Missile Crawlers and Cruisers to range 13 to 16)
-            const int32_t tier = fuel_first ? 0 : (gold_wanted && gold >= 4) ? 300 : raw >= 15 ? 200 : raw >= 8 ? 100 : 0;
+            // tiers first: 15+, then 8+, then 5 to 7, whatever the distance; within a tier the richest and nearest
+            const int32_t tier = fuel_first ? 0 : raw >= 15 ? 200 : raw >= 8 ? 100 : 0;
 
             candidates.push_back({tier + (fuel_first ? raw + fuel * 3 : raw * 2 + fuel) + gold / 2 -
                                       static_cast<int32_t>(path.size()) / 2 - std::max(0, static_cast<int32_t>(toward)),
@@ -3899,7 +3893,10 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
     const int32_t heavy_plants = CountOwnUnits(LANDPLT);
     // not gated on the stock: it rarely stays above 20 since Engineers and Constructors spend it (j18-b16 worlds 0
     // and 3: 26 to 29 mined a turn, one Heavy Vehicle Plant, the rule never fired)
-    const bool income_factory_due = heavy_plants > 0 && heavy_plants < std::min(4, counts.raw_income / 12);
+    // one per 8 raw a turn, up to 6 (Fable's advice, 2026-11-16: 2 factories at turn 100 in most je33-je36 games at
+    // 31-35 raw, the classic AI builds 6 to 16; worth ratio at turn 140 follows end turn, r 0.69); a third Constructor
+    // that does not mine builds them
+    const bool income_factory_due = heavy_plants > 0 && heavy_plants < std::min(6, counts.raw_income / 8);
     const bool extra_factory_due =
         !heavy_plant_wanted && !light_plant_due && !factory_being_built &&
         ((m_raw_surplus && ((m_surplus_places >= 4 && m_surplus_turns >= 3) || counts.raw_stock >= 100) &&
@@ -4088,6 +4085,9 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             // enough?"; je33-200: 3 to 4 by turn 18, world 0 seed 42 held 40 raw of 175 at turn 15)
             if (base_capacity.raw == 0 || base_stock.raw * 5 < base_capacity.raw * 4 ||
                 (factories == 0 && CountOwnUnits(ADUMP) + CountPendingSites(ADUMP) >= 2) ||
+                // no Storage Unit while a plant is due: the stock pays for the plant (Fable's advice: 7 Storage Units
+                // on turns 55 to 105 in je35 world 9 seed 209 while one plant stood and 450-550 raw were stored)
+                heavy_plant_wanted || light_plant_due || extra_factory_due ||
                 !FindBuildSite(builder, unit_type, found_site)) {
                 continue;
             }
@@ -4675,14 +4675,45 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
         if (m_mine_constructor != builder->GetId() && GameManager_TurnCounter - m_miner_saving_turn <= 1) {
             // the mine Constructor saves up for a known site: no other building takes the base's raw materials first
             // (mock m-b28-w0: it gathered 2 a turn for 10 turns while another Constructor paid 24 for a Power Station)
+            // power, fuel and factories still go (Fable's advice, 2026-11-16)
             m_options.erase(std::remove_if(m_options.begin(), m_options.end(),
                                            [](const Option& option) {
-                                               return option.action == Action::BUILD && option.unit_type != MININGST;
+                                               return option.action == Action::BUILD && option.unit_type != MININGST &&
+                                                      option.unit_type != POWGEN && option.unit_type != POWERSTN &&
+                                                      option.unit_type != LANDPLT && option.unit_type != LIGHTPLT;
                                            }),
                             m_options.end());
         }
 
-        if (m_mine_constructor == builder->GetId()) {
+        // power, fuel and the factories come first: the mine Constructor builds them too when they are due, and no
+        // new mine starts while a mine stands switched off or unjoined or the base has no power left (Fable's advice,
+        // 2026-11-16: je35-je37 world 9 seed 209 starved for power, 4-6 of 9 mines off, 450-550 raw stored at turn 80,
+        // one plant; this block cleared every other builder script while a site was known)
+        bool mines_wait = false;
+
+        if (Complex* base = GetEconomyComplex()) {
+            mines_wait = base->power <= 0;
+        }
+
+        for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
+             it != it_end && !mines_wait; ++it) {
+            mines_wait = (*it).team == m_team && (*it).hits > 0 && (*it).GetUnitType() == MININGST &&
+                         (*it).GetOrder() == ORDER_POWER_OFF;
+        }
+
+        mines_wait |= std::any_of(m_links.begin(), m_links.end(), [](const Link& link) { return link.unit_type == MININGST; });
+
+        const bool essential_script = std::any_of(m_options.begin(), m_options.end(), [](const Option& option) {
+            return option.script == "the base needs power" || option.script == "the base needs fuel" ||
+                   option.script == "the base needs a Heavy Vehicle Plant" ||
+                   option.script == "the base needs a Light Vehicle Plant" ||
+                   option.script == "the income runs more factories" ||
+                   option.script == "raw materials pile up and every factory is busy";
+        });
+
+        if (m_mine_constructor == builder->GetId() && (mines_wait || essential_script)) {
+            // nothing of the mine Constructor's own: the base's rules decide this turn
+        } else if (m_mine_constructor == builder->GetId()) {
             Option* mine = nullptr;
             // before the first factory stands a lost Constructor can end the game (the game's rule: no Constructor
             // and no factory is out; je31-200 world 3: both lost to early Tanks on turn 11): only near the base and
@@ -5022,6 +5053,11 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
 
             } else if (constructors == 1) {
                 script = "the team has only one Constructor";
+
+            } else if (constructors == 2 && m_mine_constructor != 0 && materials.raw >= 30) {
+                // the mine Constructor builds only mines: two more for the plants, the Eco-spheres and the power
+                // (Fable's advice, 2026-11-16: bundle 22's plants were ordered, not standing, for want of builders)
+                script = "the mine Constructor leaves one builder for the rest";
             }
 
         } else if (unit_type == SCANNER) {
@@ -6464,6 +6500,60 @@ int32_t JevAi::ScriptScout(UnitInfo* unit) {
     return 1;
 }
 
+void JevAi::UpgradeStandingUnits() {
+    // a bought upgrade reaches standing buildings only through a Storage Unit's upgrade order, paid in raw materials,
+    // as AiPlayer_UpgradeStationaryUnit does for the classic AI (Fable's advice, 2026-11-16: Jev bought 77 upgrades in
+    // je36 world 0 seed 202 and never applied one; jevai.cpp had no ORDER_UPGRADE). Range first, one a turn per
+    // complex, while the complex stores half its room
+    std::vector<Complex*> done;
+
+    for (const bool range_pass : {true, false}) {
+        for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+             ++it) {
+            UnitInfo& unit = *it;
+            const ResourceID type = unit.GetUnitType();
+
+            if (unit.team != m_team || unit.hits == 0 || !unit.GetComplex() ||
+                (type != RADAR && type != GUNTURRT && type != ARTYTRRT && type != ANTIMSSL && type != ANTIAIR) ||
+                std::find(done.begin(), done.end(), unit.GetComplex()) != done.end()) {
+                continue;
+            }
+
+            UnitValues* base_values = unit.GetBaseValues();
+            UnitValues* current_values = UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], type);
+
+            if (base_values == current_values ||
+                (range_pass && base_values->GetAttribute(ATTRIB_RANGE) >= current_values->GetAttribute(ATTRIB_RANGE))) {
+                continue;
+            }
+
+            Cargo materials;
+            Cargo capacity;
+
+            unit.GetComplex()->GetCargoInfo(materials, capacity);
+
+            if (materials.raw * 2 < capacity.raw) {
+                continue;
+            }
+
+            for (auto dump = UnitsManager_StationaryUnits.Begin(), dump_end = UnitsManager_StationaryUnits.End();
+                 dump != dump_end; ++dump) {
+                if ((*dump).GetComplex() == unit.GetComplex() && (*dump).GetUnitType() == ADUMP &&
+                    Task_IsReadyToTakeOrders(dump->Get())) {
+                    (*dump).SetParent(&unit);
+                    UnitsManager_SetNewOrder(dump->Get(), ORDER_UPGRADE, ORDER_STATE_INIT);
+                    done.push_back(unit.GetComplex());
+
+                    SDL_Log("Jev %s: upgrades the standing %s at %s to the bought values.", GetTeamName(),
+                            JevAi_GetTypeName(type).c_str(), JevAi_FormatPoint(Point(unit.grid_x, unit.grid_y)).c_str());
+
+                    break;
+                }
+            }
+        }
+    }
+}
+
 void JevAi::SpendGold() {
     // credits from the Gold Refinery buy upgrades without a question, as the classic AI spends them: the attack,
     // armor, hits or range of the unit types the team fights with, most units for the credits first
@@ -6471,71 +6561,6 @@ void JevAi::SpendGold() {
     int32_t gold = team_units->GetGold();
     const int32_t tank_range =
         UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], TANK)->GetAttribute(ATTRIB_RANGE);
-
-    // range first while the enemy outranges the long range defense: its Missile Crawlers and Cruisers fired from up to
-    // 16 cells (je34/je35-200, the last 30 turns of lost bases), a Missile Launcher reaches 11; the credits are saved
-    // for the range of the Missile Launchers and Missile Crawlers rather than spent on cheap hits (je35-200: 48 and 60
-    // upgrades bought in the two games with a Gold Refinery, one of them range)
-    {
-        const int32_t launcher_range =
-            UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], ANTIMSSL)->GetAttribute(ATTRIB_RANGE);
-        int32_t enemy_range = 0;
-
-        for (const Attack& attack : m_attacks) {
-            if (GameManager_TurnCounter - attack.turn <= 40 && !(ResourceManager_GetUnit(attack.unit_type).GetFlags() &
-                                                                  (MOBILE_AIR_UNIT))) {
-                enemy_range = std::max(enemy_range, attack.range);
-            }
-        }
-
-        if (enemy_range > launcher_range) {
-            bool saving = false;
-
-            for (const ResourceID unit_type : {ANTIMSSL, MISSLLCH}) {
-                if (CountOwnUnits(unit_type) == 0) {
-                    continue;
-                }
-
-                const int32_t cost = TeamUnits_GetUpgradeCost(m_team, unit_type, ATTRIB_RANGE);
-
-                if (cost <= 0) {
-                    continue;
-                }
-
-                if (cost > gold) {
-                    saving = true;
-
-                    continue;
-                }
-
-                SmartPointer<UnitValues> unit_values(
-                    UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], unit_type));
-                const int32_t level = TeamUnits_UpgradeOffsetFactor(m_team, unit_type, ATTRIB_RANGE);
-
-                unit_values = new (std::nothrow) UnitValues(*unit_values);
-                unit_values->UpdateVersion();
-                unit_values->MarkAsNotInUse();
-                unit_values->AddAttribute(ATTRIB_RANGE, level);
-                team_units->SetCurrentUnitValues(unit_type, *unit_values);
-
-                gold -= cost;
-                team_units->SetGold(gold);
-                UnitsManager_TeamInfo[m_team].stats_gold_spent_on_upgrades += cost;
-
-                if (Remote_IsNetworkGame) {
-                    Remote_SendNetPacket_10(m_team, unit_type);
-                    Remote_SendNetPacket_09(m_team);
-                }
-
-                SDL_Log("Jev %s: upgrade, no question: %s range +%d for %d credits, %d left (the enemy fires from %d).",
-                        GetTeamName(), JevAi_GetTypeName(unit_type).c_str(), level, cost, gold, enemy_range);
-            }
-
-            if (saving) {
-                return;
-            }
-        }
-    }
 
     while (gold > 0) {
         std::map<ResourceID, int32_t> counts;
@@ -9838,6 +9863,7 @@ void JevAi::BeginTurn() {
     AssignRaiders();
     AssignScanners();
     SpendGold();
+    UpgradeStandingUnits();
     CheckCommandTriggers();
 
     // posts of lost units are free again
@@ -10547,7 +10573,8 @@ bool JevAi::CheckEndTurn() {
                         // is paid from (j14-long200)
                         auto scripted = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
                             return option.script == "the team has no Constructor" ||
-                                   option.script == "the team has only one Constructor";
+                                   option.script == "the team has only one Constructor" ||
+                                   option.script == "the mine Constructor leaves one builder for the rest";
                         });
 
                         if (scripted == m_options.end()) {
@@ -11085,39 +11112,6 @@ bool JevAi::CheckEndTurn() {
 
                         return true;
                     }
-                }
-            }
-
-            // raw discipline: while the base mines under 20 raw materials a turn and no enemy was seen within 15 cells
-            // of it on the last 10 turns, an Engineer builds no turret, Artillery or Missile Launcher of its own
-            // choosing (Fable's build order review, 2026-11-16: je33-200 world 0 seed 42 and world 3 seed 7 spent 90 to
-            // 98 raw materials on them by turn 38 while mining 8 a turn, about four mines); scripted ones still go
-            if (m_unit->GetUnitType() == ENGINEER) {
-                Cargo mining;
-                Cargo mining_capacity;
-                Point center;
-                int32_t extent = 0;
-
-                if (Complex* base = GetEconomyComplex()) {
-                    base->GetCargoMining(mining, mining_capacity);
-                }
-
-                const bool have_center = GetBaseCenter(center, extent) || GetBasePosition(center);
-                const bool enemy_near =
-                    !have_center || std::any_of(m_sightings.begin(), m_sightings.end(), [&](const Sighting& sighting) {
-                        return GameManager_TurnCounter - sighting.turn <= 10 &&
-                               JevAi_GetDistance(sighting.at, center) <= extent + 15;
-                    });
-
-                if (mining.raw < 20 && !enemy_near) {
-                    m_options.erase(std::remove_if(m_options.begin(), m_options.end(),
-                                                   [](const Option& option) {
-                                                       return option.action == Action::BUILD && option.script.empty() &&
-                                                              (option.unit_type == GUNTURRT ||
-                                                               option.unit_type == ARTYTRRT ||
-                                                               option.unit_type == ANTIMSSL);
-                                                   }),
-                                    m_options.end());
                 }
             }
 

@@ -506,6 +506,7 @@ class JevAi final : public NoneAi {
     int32_t ScriptSurveyor(UnitInfo* unit);
     int32_t ScriptScout(UnitInfo* unit);
     void SpendGold();
+    void UpgradeStandingUnits();
     bool IsRaider(UnitInfo* unit) const;
     void AssignRaiders();
     bool FindRaidTarget(Point& target) const;
