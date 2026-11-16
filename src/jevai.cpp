@@ -1880,7 +1880,9 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
                         std::count_if(air_turrets.begin(), air_turrets.end(), [at, air_cover](Point turret) {
                             return JevAi_GetDistance(turret, at) <= air_cover;
                         }) < needed) {
-                        air_need_score += weight * 5;
+                        // a field connector needs cover with no protection weight of its own (it counted nothing:
+                        // Anti Aircraft sites were never drawn to the lines to far mines)
+                        air_need_score += std::max(weight, 1) * 5;
                     }
 
                     // inside the base, among the buildings and where the Gun Turrets reach: Jev's air defense
@@ -2234,15 +2236,24 @@ int32_t JevAi::GetGroupSpotterScan(bool raid) const {
 }
 
 bool JevAi::NeedsScanner(bool raid) const {
-    // a member that fires farther than a Scout sees: a Missile Crawler (10 against 9)
-    const int32_t scout_scan = JevAi_GetTypeScan(m_team, SCOUT);
+    // a member that fires farther than the group's Scouts see, and farther than it sees itself: a Missile Crawler (10
+    // against 9), or an Assault Gun (6, sees 5) in a group without Scouts (jb18-120 world 0: the Defend group's 3 such
+    // units had no spotter, the Scouts were lost)
+    int32_t scout_scan = GetScan(raid ? m_raid_spotter : m_defend_spotter);
+
+    if (!raid) {
+        for (const uint32_t id : m_interceptors) {
+            scout_scan = std::max(scout_scan, GetScan(id));
+        }
+    }
 
     for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
          it != it_end; ++it) {
         UnitInfo* unit = it->Get();
 
         if (unit->team == m_team && unit->hits > 0 && (raid ? IsRaider(unit) : IsDefender(unit)) &&
-            unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE) > scout_scan) {
+            unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE) >
+                std::max(scout_scan, unit->GetBaseValues()->GetAttribute(ATTRIB_SCAN))) {
             return true;
         }
     }
@@ -3842,6 +3853,16 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
         for (const Point site : sites) {
             const int32_t turns = BuildMenu_GetTurnsToBuild(unit_type, m_team);
             const int32_t cost = turns * rate;
+            // not where an enemy building known to fire reaches, nor where a builder was lost on the last 20 turns
+            // (jb19b-120 world 3: an enemy Missile Launcher of range 11 killed 4 Engineers on the same cell [59,58],
+            // 11 cells from it, on turns 104 to 118)
+            if (InKnownBuildingReach(site, Point(-1, -1)) ||
+                std::any_of(m_builder_losses.begin(), m_builder_losses.end(), [site](const auto& loss) {
+                    return GameManager_TurnCounter - loss.second <= 20 && JevAi_GetDistance(loss.first, site) <= 2;
+                })) {
+                continue;
+            }
+
             if (cost > builder->storage || IsGivenUpSite(site)) {
                 continue;
             }
@@ -5157,7 +5178,7 @@ int32_t JevAi::ScriptScanner(UnitInfo* unit) {
     const bool raid_role = unit->GetId() == m_raid_scanner;
 
     if (unit->GetId() != 0 && (raid_role || unit->GetId() == m_defend_scanner)) {
-        const int32_t scout_scan = JevAi_GetTypeScan(m_team, SCOUT);
+        // the units that fire farther than they see
         int64_t sum_x = 0;
         int64_t sum_y = 0;
         int32_t count = 0;
@@ -5167,7 +5188,7 @@ int32_t JevAi::ScriptScanner(UnitInfo* unit) {
             UnitInfo* member = it->Get();
 
             if (member->team == m_team && member->hits > 0 && (raid_role ? IsRaider(member) : IsDefender(member)) &&
-                member->GetBaseValues()->GetAttribute(ATTRIB_RANGE) > scout_scan) {
+                member->GetBaseValues()->GetAttribute(ATTRIB_RANGE) > member->GetBaseValues()->GetAttribute(ATTRIB_SCAN)) {
                 sum_x += member->grid_x;
                 sum_y += member->grid_y;
                 ++count;
@@ -7408,10 +7429,8 @@ void JevAi::UpdateGroupCharge() {
     m_charge.members_at_start = m_charge.members.size();
     m_charge.spotters.clear();
 
-    // the Scanner goes along when a member fires farther than a Scout sees
-    if (m_defend_scanner != 0 && std::any_of(group.begin(), group.end(), [this](UnitInfo* unit) {
-            return unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE) > JevAi_GetTypeScan(m_team, SCOUT);
-        })) {
+    // the Scanner goes along when a member fires farther than the group's Scouts see
+    if (m_defend_scanner != 0 && NeedsScanner(false)) {
         m_charge.spotters.push_back(m_defend_scanner);
     }
 
@@ -10041,6 +10060,30 @@ bool JevAi::CheckEndTurn() {
                                 m_units.erase(m_units.begin());
                                 continue;
                             }
+                        }
+
+                        // builders between jobs take cover too, from a plane close by (jb18-120 worlds 0 and 3:
+                        // Ground Attack Planes killed 7 of the 14 builders lost after turn 90); not from every plane
+                        // within its range and speed, 22 cells, or they would never work
+                        if (unit->hits > 0 && Task_IsReadyToTakeOrders(&*unit) &&
+                            JevAi_IsBuilder(unit->GetUnitType()) && unit->GetOrder() != ORDER_BUILD &&
+                            [this, &unit]() {
+                                for (auto air = UnitsManager_MobileAirUnits.Begin(),
+                                          air_end = UnitsManager_MobileAirUnits.End();
+                                     air != air_end; ++air) {
+                                    if ((*air).team != m_team && (*air).team != PLAYER_TEAM_ALIEN && (*air).hits > 0 &&
+                                        (*air).IsVisibleToTeam(m_team) &&
+                                        (*air).GetBaseValues()->GetAttribute(ATTRIB_ATTACK) > 0 &&
+                                        JevAi_GetDistance(Point((*air).grid_x, (*air).grid_y),
+                                                          Point(unit->grid_x, unit->grid_y)) <= 10) {
+                                        return true;
+                                    }
+                                }
+
+                                return false;
+                            }() &&
+                            TakeAirCover(&*unit) > 0) {
+                            return true;
                         }
 
                         // a member of the Defend group's charge: its options are built and the charge script

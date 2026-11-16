@@ -3,6 +3,47 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-16: bundle20 (19b, and no build sites under known enemy fire or where builders were just lost)
+
+Why (jb19b-120 world 3): an enemy Missile Launcher of range 11 killed 4 Engineers on the same cell [59,58], 11 cells
+from it, on turns 104 to 118; the site kept being offered.
+
+- Build sites are skipped within the reach of an enemy building known to fire (its range + 1) and within 2 cells of
+  a builder lost on the last 20 turns.
+- With bundle 19b: a Scanner when a group has no Scout that sees as far as its members fire, builders take air cover
+  from a plane within 10 cells, Anti Aircraft site scoring counts field connectors.
+- `tools/jev_gate.py` takes several comma separated labels per side and averages them per world.
+
+Noise (jb18r-120, the bundle 18 exe rerun, $0.029): kills per unit lost after 90 1.35 against 1.14, worth 0.71 against
+0.74, points 235 against 281 (world 3: 155 against 324). Pooled, jb19+jb19b against jb18+jb18r: units 0.73 (0.57),
+worth 0.87 (0.73), unanswered damage 55% (61%), kills per unit lost 0.90 (1.25): INCONCLUSIVE.
+
+200-turn confirmations (the objective): jb18-long200 ($0.039) wiped out on turns 178/125/188; **jb20-long200 ($0.064):
+world 3 alive at turn 200, ranked first with 187 points, the first 200-turn survival; worlds 0 and 9 wiped out on 198
+and 179** (mean 192 against 164 for bundle 18 and 160 for bundle 17). Kept on the objective and committed.
+
+## 2026-11-16: bundle19 (air cover over the spotters, connector cover scoring, Scanner when no Scout, builders take air cover)
+
+Why (jb18-120): world 0's Defend group had no Scout left and its Assault Guns (fire 6, see 5) were held out of every
+charge with no Scanner made (only wanted for range above 9); Ground Attack Planes killed 7 of the 14 builders lost
+after turn 90 on worlds 0 and 3; Anti Aircraft site scoring added the protection weight of what a site covers, 0 for
+field connectors, so it was never drawn to the lines to far mines.
+
+- A group gets a Scanner when a member fires farther than the group's Scouts see and farther than it sees itself.
+- Builders between jobs move under the air defense when an armed enemy plane they see is within 10 cells.
+- Anti Aircraft site scoring counts at least weight 1 for each building that needs cover.
+- Once planes are seen, one air defense over each Missile Launcher and Radar (19 only, dropped in 19b).
+
+Loop b19, paid jb19-120 ($0.020): **INCONCLUSIVE** against jb18-120: units ratio 0.66 (0.57), worth ratio 0.94
+(0.74), kills per unit lost after 90 0.90 (1.14), unanswered damage 56% (60%); points 115/159/281 (214/324/306). World
+0 ordered 11 Anti Aircraft by script (8) and built 2 Eco-spheres (6) with 3 plane strikes in the game; world 3 was
+raw starved after an early attack (first hit turn 57). Bundle 19b drops the cover over Missile Launchers and Radars.
+
+Loop b19b, paid jb19b-120 ($0.030): **INCONCLUSIVE** against jb18-120: units ratio 0.79 (0.57), worth ratio 0.80
+(0.74), unanswered damage 53% (60%), kills per unit lost after 90 0.90 (1.14); points 148/125/258 (214/324/306).
+Both 19 runs: the army up, kills per loss and points down. jb18's points are the best of any batch (world 3: 324,
+before at most 181), so the baseline is rerun unchanged (jb18r) to measure the noise.
+
 ## 2026-11-15: bundle18 (spotters for the long range: Radars over the defenses, Scanners for the groups; walled-in builders)
 
 Why (jb17-long200, 200 turns, wiped out on 195/134/150): Ground Attack Planes were the first source of damage after

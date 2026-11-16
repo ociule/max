@@ -3,7 +3,7 @@
 
     python3 tools/jev_gate.py --baseline j18-b16-120 --candidate j19-b17-120
 
-Both are batch labels (runs/LABEL-wWORLD-sSEED folders), played on the same world:seed games and the same number of
+Both are batch labels (runs/LABEL-wWORLD-sSEED folders), or several comma separated whose runs are averaged per world, played on the same world:seed games and the same number of
 turns. The measures come from tools/jev_measures.py. Prints a table per world and a verdict, and writes it to
 runs/CANDIDATE-gate.md.
 
@@ -25,6 +25,7 @@ with the 200-turn confirmation.
 """
 
 import argparse
+import collections
 import pathlib
 import re
 import statistics
@@ -66,9 +67,27 @@ def indicators(result):
     }
 
 
-def load(label):
-    folders = sorted(p for p in RUNS.glob(label + '-*') if p.is_dir())
-    return {world_key(p.name): indicators(jev_measures.measure(p)) for p in folders}
+def load(labels):
+    # one or more batch labels, comma separated: repeated runs of the same exe are averaged per world (2026-11-16:
+    # the same bundle 18 exe gave kills per unit lost 1.14 and 1.35, points 281 and 235, world 3 324 and 155)
+    runs = collections.defaultdict(list)
+    for label in labels.split(','):
+        for folder in sorted(p for p in RUNS.glob(label + '-w*') if p.is_dir()):
+            runs[world_key(folder.name)].append(indicators(jev_measures.measure(folder)))
+    result = {}
+    for world, items in runs.items():
+        merged = {}
+        for key in items[0]:
+            values = [item[key] for item in items if item[key] is not None]
+            if key == 'eliminated':
+                merged[key] = any(values)
+            elif key == 'turn':
+                merged[key] = min(values) if values else None
+            else:
+                merged[key] = statistics.mean(values) if values else None
+        merged['runs'] = len(items)
+        result[world] = merged
+    return result
 
 
 def mean(values):
@@ -89,7 +108,8 @@ def gate(baseline, candidate):
         b, c = baseline[world], candidate[world]
         for key in ('units', 'worth', 'kills_per_loss', 'unanswered'):
             lines.append(f'| {world} | {NAMES[key]} (turn {c["turn"]}) | {fmt(b[key])} | {fmt(c[key])} |')
-        lines.append(f'| {world} | points | {b["points"]} | {c["points"]} |')
+        lines.append(f'| {world} | points | {b["points"]:.0f} | {c["points"]:.0f} |')
+        lines.append(f'| {world} | runs | {b["runs"]} | {c["runs"]} |')
         lines.append(f'| {world} | eliminated | {b["eliminated"]} | {c["eliminated"]} |')
 
     verdict = 'INCONCLUSIVE'
@@ -136,4 +156,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     verdict, report = gate(load(args.baseline), load(args.candidate))
     print(report)
-    (RUNS / f'{args.candidate}-gate.md').write_text(report)
+    (RUNS / f'{args.candidate.replace(",", "+")}-gate.md').write_text(report)
