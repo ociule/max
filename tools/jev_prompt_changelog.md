@@ -3,6 +3,23 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-16/17 night: bundles 38 to 43b, Fable's advice (200 turns, 9 world:seed games x2)
+
+Method: a free mock filter of 18 games against the baseline's mock arm (tools/jev_compare.py: powered raw, factories,
+Missile Launchers, worth ratio at turn 140, end turn), then 18 paid games against bundles 33-36 pooled (45 games) with
+tools/jev_survival.py --margin 8. jev_measures counts powered mines only.
+
+Paid (cost from the bridge log): je38 $0.265, je40 $0.242, je40r $0.242: $0.749 of the user's $2.00.
+
+Kept and committed: 8d909fd bundle 38 (bundles 33 + 34 without 35-36; no new mine while a mine is off or unjoined or
+power is short, the mine Constructor leaves power, fuel and factory scripts alone, a fuel floor of 6, no Storage Unit
+while a plant is due, plants per 8 raw up to 6, a third Constructor, bought upgrades applied to standing Radars and
+turrets) and 50f1bae bundle 40 (Anti Aircraft where planes struck, one Missile Launcher more per 50 raw stored). Bundle
+40 over 36 games against the pooled 45: end turn 183.0 -> 188.0, alive 33% -> 47%, worth at 140 0.53 -> 0.70,
+factories at 120 3.2 -> 4.6. Not kept (mock filter): 39 alone (worth lower), 42 (builders kept out of enemy reach: the
+economy fell, losses did not), 43 (more Mobile AA, the second on posted with the group: worth lower), 43b (the
+count only: plane hits -8%, mining lower).
+
 ## 2026-11-16 day: bundles 26 to 37, mine-first economy (200 turns, worlds 0/3/9, 3 seeds each)
 
 Test changes: a reply cache in the bridge (`--cache`), three seeds per world instead of reruns, the paired
