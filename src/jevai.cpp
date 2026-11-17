@@ -1643,6 +1643,19 @@ int32_t JevAi::CountUncoveredAirTargets(bool eco_spheres_only) const {
         count += covers < needed;
     }
 
+    // a cell planes struck on the last 30 turns with no turret over it (bundle 39, Fable's advice)
+    if (!eco_spheres_only) {
+        for (const auto& [struck, turn] : m_air_strikes) {
+            if (GameManager_TurnCounter - turn <= 30 &&
+                std::none_of(turrets.begin(), turrets.end(),
+                             [&struck, cover](Point turret) { return JevAi_GetDistance(turret, struck) <= cover; })) {
+                ++count;
+
+                break;
+            }
+        }
+    }
+
     return count;
 }
 
@@ -1904,11 +1917,19 @@ int32_t JevAi::GetLongRangeDefenseTarget() const {
         return 0;
     }
 
+    Cargo stock;
+    Cargo stock_capacity;
+
     if (Complex* base = GetEconomyComplex()) {
         base->GetCargoMining(mining, mining_capacity);
+        base->GetCargoInfo(stock, stock_capacity);
     }
 
-    return std::clamp(mining.raw / 6, 2, 8);
+    // and one more for each 50 raw materials stored, up to 12: the income used (Fable's advice, 2026-11-16: Missile
+    // Launchers made 16.4 kills a game after turn 90, Tanks 5.4 for 11.8 lost; their count at turn 120 follows the end
+    // turn, r 0.60; je38-200 stored 60-140 on average; world 3: enemy Missile Launchers of range 11-13 killed 46
+    // builders in 4 games)
+    return std::min(12, std::clamp(mining.raw / 6, 2, 8) + stock.raw / 50);
 }
 
 bool JevAi::IsLongRangeDefenseWanted() const {
@@ -2091,6 +2112,16 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
             }
 
             if (is_air) {
+                // the cells planes struck on the last 30 turns that no turret covers yet
+                for (const auto& [struck, turn] : m_air_strikes) {
+                    if (GameManager_TurnCounter - turn <= 30 && JevAi_GetDistance(site, struck) <= air_cover &&
+                        std::none_of(air_turrets.begin(), air_turrets.end(), [&struck, air_cover](Point turret) {
+                            return JevAi_GetDistance(turret, struck) <= air_cover;
+                        })) {
+                        air_need_score += 15;
+                    }
+                }
+
                 if (air_need_score == 0) {
                     continue;
                 }
@@ -7348,6 +7379,11 @@ void JevAi::UnitAttacked(UnitInfo* target, UnitInfo* attacker) {
         if (target->team == m_team) {
             m_air_attacks.push_back(
                 {Point(target->grid_x, target->grid_y), GameManager_TurnCounter, attacker->GetUnitType()});
+            m_air_strikes.push_back({Point(target->grid_x, target->grid_y), GameManager_TurnCounter});
+
+            if (m_air_strikes.size() > 120) {
+                m_air_strikes.erase(m_air_strikes.begin());
+            }
 
             if (m_air_attacks.size() > 64) {
                 m_air_attacks.erase(m_air_attacks.begin());
@@ -9717,6 +9753,7 @@ void JevAi::BeginTurn() {
         m_sightings.clear();
         m_attacks.clear();
         m_air_attacks.clear();
+        m_air_strikes.clear();
         m_raw_history.clear();
         m_surplus_places = 0;
         m_raw_surplus = false;

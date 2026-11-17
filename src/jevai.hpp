@@ -284,6 +284,9 @@ class JevAi final : public NoneAi {
         ResourceID unit_type;
     };
     std::vector<AirAttack> m_air_attacks;
+    /// Where enemy aircraft struck on the last 30 turns: Anti Aircraft goes where they strike (Fable's advice,
+    /// 2026-11-16: 26% of plane strikes landed inside Anti Aircraft range, planes did 31% of the last-30-turn damage).
+    std::vector<std::pair<Point, int32_t>> m_air_strikes;
     /// Enemy aircraft that the unit cannot shoot at hit units near the cell on the last 2 turns, or can hit it there
     /// now.
     bool IsAirThreatened(UnitInfo* unit, Point cell) const;
