@@ -38,6 +38,9 @@
 #include "buildmenu.hpp"
 #include "cargo.hpp"
 #include "game_manager.hpp"
+#include "menu.hpp"
+#include "researchmenu.hpp"
+#include "settings.hpp"
 #include "path.hpp"
 #include "production_manager.hpp"
 #include "remote.hpp"
@@ -171,6 +174,28 @@ static nlohmann::ordered_json JevAi_PointData(Point point) { return {point.x + 1
 
 static int32_t JevAi_GetDistance(Point a, Point b) {
     return static_cast<int32_t>(SDL_sqrt(Access_GetSquaredDistance(a, b)));
+}
+
+/// What the builder pays, and the turns it takes, to build `unit_type` at the fastest rate `storage` pays for, as
+/// UnitInfo::GetTurnsToBuild counts it for the cargo it carries (bundle 50: a Constructor with 56 raw materials builds
+/// a 12-turn mine in 5 turns, x4 then x2; at x1 it takes 12 turns for 24).
+static int32_t JevAi_GetFastestBuildCost(UnitInfo* builder, ResourceID unit_type, int32_t storage, int32_t* turns_out) {
+    int32_t turns = UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[builder->team], unit_type)->GetAttribute(ATTRIB_TURNS);
+    int32_t cost = 0;
+
+    *turns_out = 0;
+
+    while (turns > 0) {
+        const int32_t rate = std::min(4, BuildMenu_GetMaxPossibleBuildRate(builder->GetUnitType(), turns, storage));
+        const int32_t step = Cargo_GetRawConsumptionRate(builder->GetUnitType(), rate);
+
+        cost += step;
+        storage -= step;
+        turns -= rate;
+        ++*turns_out;
+    }
+
+    return cost;
 }
 
 /// Within `range` as the game measures it: the squared distance, not rounded down (bundle 49: a turret 3 across and 3
@@ -2071,8 +2096,43 @@ int32_t JevAi::GetLongRangeDefenseTarget() const {
     return std::min(12, std::clamp(mining.raw / 6, 2, 8) + stock.raw / 50);
 }
 
+std::vector<Point> JevAi::GetLauncherGaps() const {
+    // the dangerous gaps: cells near the base enemy ground units fired from at the team on the last 30 turns that no
+    // Missile Launcher, standing or ordered, reaches (bundle 55; the user, 2026-11-18: "up to 14 is useless. if there
+    // are gaps, that are dangerous, more launchers are needed"; fm51noreach-200: 102 of 124 builder kills by Tanks,
+    // Scouts, Missile Crawlers and Assault Guns in the base came from out of every launcher's and turret's reach)
+    std::vector<Point> gaps;
+    Point center;
+    int32_t extent;
+
+    if (!GetBaseCenter(center, extent)) {
+        return gaps;
+    }
+
+    const std::vector<Point> launchers = GetOwnBuildingSites(ANTIMSSL);
+    const int32_t range =
+        UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], ANTIMSSL)->GetAttribute(ATTRIB_RANGE);
+
+    for (const auto& [at, turn] : m_ground_strikes) {
+        if (GameManager_TurnCounter - turn > 30 || !JevAi_InReach(at, center, extent + 12) ||
+            std::any_of(launchers.begin(), launchers.end(),
+                        [at, range](Point launcher) { return JevAi_InReach(launcher, at, range); }) ||
+            std::any_of(gaps.begin(), gaps.end(), [at](Point gap) { return JevAi_InReach(gap, at, 2); })) {
+            continue;
+        }
+
+        gaps.push_back(at);
+    }
+
+    return gaps;
+}
+
 bool JevAi::IsLongRangeDefenseWanted() const {
-    return CountOwnUnits(ANTIMSSL) + CountPendingSites(ANTIMSSL) < GetLongRangeDefenseTarget();
+    const int32_t launchers = CountOwnUnits(ANTIMSSL) + CountPendingSites(ANTIMSSL);
+
+    // the count, and more for as long as a dangerous gap stays open (40 only as a stop against a runaway)
+    return launchers < GetLongRangeDefenseTarget() ||
+           (GetLongRangeDefenseTarget() > 0 && launchers < 40 && !GetLauncherGaps().empty());
 }
 
 std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_type) const {
@@ -2084,6 +2144,8 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
     const bool is_air = unit_type == ANTIAIR;
     const bool is_launcher = unit_type == ANTIMSSL;
     const std::vector<Point> launchers = is_launcher ? GetOwnBuildingSites(ANTIMSSL) : std::vector<Point>();
+    // the dangerous gaps a new launcher should reach (bundle 55)
+    const std::vector<Point> launcher_gaps = is_launcher ? GetLauncherGaps() : std::vector<Point>();
     // air defense spread out: each one covers buildings no other one covers (j14-long200 world 0: three Anti Aircraft
     // turrets in one 2 by 2 block, the planes struck around them)
     // once upgraded planes need two turrets over every strike cell, the second layer stands closer (bundle 49)
@@ -2124,9 +2186,16 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
             // the wall stands one to three cells outside the base, long range defenses inside its edge; Missile
             // Launchers behind the wall, in the outer 3 cells of the base, not in its middle (mock m-b16d-w6: four in
             // a 2 by 2 block at the base center)
+            // the dangerous gaps it reaches: such a site may stand anywhere among the buildings, on any side
+            int32_t gaps_reached = 0;
+
+            for (const Point gap : launcher_gaps) {
+                gaps_reached += JevAi_InReach(site, gap, range);
+            }
+
             if ((is_wall && (from_center < extent + 1 || from_center > extent + 3)) ||
                 (!is_wall && from_center > extent + 1) ||
-                (is_launcher && from_center < std::max(1, extent - 3))) {
+                (is_launcher && gaps_reached == 0 && from_center < std::max(1, extent - 3))) {
                 continue;
             }
 
@@ -2177,11 +2246,13 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
                 }
             }
 
-            if (facing < 0.3 && !is_air) {
+            if (facing < 0.3 && !is_air && !(is_launcher && gaps_reached > 0)) {
                 continue;
             }
 
             int64_t score = is_air ? 0 : static_cast<int64_t>(facing * 20);
+
+            score += gaps_reached * 25;
             // air defense: what it covers that needs it, and how deep in the base it stands
             int64_t air_need_score = 0;
             int32_t neighbors = 0;
@@ -2824,6 +2895,149 @@ bool JevAi::FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) 
     }
 
     return best_score != INT64_MIN;
+}
+
+bool JevAi::IsLauncherEngineer(UnitInfo* engineer) {
+    // two Engineers of three or more build the Missile Launchers (bundle 55; the user, 2026-11-18: launchers at turn 120
+    // "should be much higher"; fm54-200: 193 launcher orders in 18 games against 1044 connectors and 1829 trips for raw
+    // materials, each launcher 11 turns at x1)
+    m_launcher_engineers.erase(std::remove_if(m_launcher_engineers.begin(), m_launcher_engineers.end(),
+                                              [this](uint32_t id) {
+                                                  for (auto it = UnitsManager_MobileLandSeaUnits.Begin(),
+                                                            it_end = UnitsManager_MobileLandSeaUnits.End();
+                                                       it != it_end; ++it) {
+                                                      if ((*it).team == m_team && (*it).hits > 0 && (*it).GetId() == id) {
+                                                          return false;
+                                                      }
+                                                  }
+
+                                                  return true;
+                                              }),
+                               m_launcher_engineers.end());
+
+    if (std::find(m_launcher_engineers.begin(), m_launcher_engineers.end(), engineer->GetId()) !=
+        m_launcher_engineers.end()) {
+        return true;
+    }
+
+    if (m_launcher_engineers.size() < 2 && CountOwnUnits(ENGINEER) >= 3) {
+        m_launcher_engineers.push_back(engineer->GetId());
+
+        SDL_Log("Jev %s: Engineer at %s becomes a launcher Engineer.", GetTeamName(),
+                JevAi_FormatPoint(Point(engineer->grid_x, engineer->grid_y)).c_str());
+
+        return true;
+    }
+
+    return false;
+}
+
+bool JevAi::FireDefenses() {
+    // Missile Launchers with a shot left fire on Jev's turn at the visible enemy in range that hurts most: Missile
+    // Crawlers first, then Rocket and Missile Launchers and Artillery, then Tanks and Scouts, the most damaged first.
+    // Left to reaction fire they shoot at whatever comes first (the user, 2026-11-18: "Missile Launchers targeting
+    // Crawlers first. yes good idea"; fm51noreach-200: Missile Crawlers killed 31 builders in the base from outside every
+    // launcher's reach; a launcher's 11, 12 with the 7 Knights, outranges a Crawler's 10)
+    const auto priority = [](ResourceID type) {
+        switch (type) {
+            case MISSLLCH:
+                return 4;
+            case ROCKTLCH:
+            case ANTIMSSL:
+            case ARTILLRY:
+            case ARTYTRRT:
+                return 3;
+            case TANK:
+            case SCOUT:
+                return 2;
+            default:
+                return 1;
+        }
+    };
+
+    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+         ++it) {
+        UnitInfo& launcher = *it;
+
+        if (launcher.team != m_team || launcher.hits == 0 || launcher.GetUnitType() != ANTIMSSL || launcher.shots == 0 ||
+            launcher.ammo == 0 || (launcher.GetOrder() != ORDER_SENTRY && launcher.GetOrder() != ORDER_AWAIT) ||
+            std::find(m_defenses_fired.begin(), m_defenses_fired.end(), launcher.GetId()) != m_defenses_fired.end()) {
+            continue;
+        }
+
+        const int32_t range = launcher.GetBaseValues()->GetAttribute(ATTRIB_RANGE);
+        UnitInfo* best = nullptr;
+        int32_t best_priority = 0;
+
+        for (auto* list : {&UnitsManager_MobileLandSeaUnits, &UnitsManager_StationaryUnits}) {
+            for (auto target = list->Begin(), target_end = list->End(); target != target_end; ++target) {
+                if ((*target).team == m_team || (*target).team == PLAYER_TEAM_ALIEN || (*target).hits == 0 ||
+                    !(*target).IsVisibleToTeam(m_team) || !Access_IsValidAttackTarget(&launcher, target->Get()) ||
+                    !Access_IsWithinAttackRange(&launcher, (*target).grid_x, (*target).grid_y, range)) {
+                    continue;
+                }
+
+                const int32_t value = priority((*target).GetUnitType());
+
+                if (value > best_priority || (value == best_priority && best && (*target).hits < best->hits)) {
+                    best = target->Get();
+                    best_priority = value;
+                }
+            }
+        }
+
+        m_defenses_fired.push_back(launcher.GetId());
+
+        if (!best) {
+            continue;
+        }
+
+        SDL_Log("Jev %s: Missile Launcher at %s fires at the enemy %s at %s, no question.", GetTeamName(),
+                JevAi_FormatPoint(Point(launcher.grid_x, launcher.grid_y)).c_str(), JevAi_GetUnitName(best).c_str(),
+                JevAi_FormatPoint(Point(best->grid_x, best->grid_y)).c_str());
+
+        m_unit = &launcher;
+        m_last_action = Action::ATTACK;
+        m_move_start = Point(launcher.grid_x, launcher.grid_y);
+        launcher.SetEnemy(best);
+        launcher.path = nullptr;
+        launcher.move_to_grid_x = best->grid_x;
+        launcher.move_to_grid_y = best->grid_y;
+
+        UnitsManager_SetNewOrder(&launcher, ORDER_MOVE_TO_ATTACK, ORDER_STATE_EXECUTING_ORDER);
+
+        ++m_turn_attacks;
+        m_wait_start = SDL_GetTicks();
+        m_state = State::WAIT_FOR_UNIT;
+
+        return true;
+    }
+
+    return false;
+}
+
+void JevAi::DetermineResearch() {
+    // Research Centres on attack, armor or hits: the one nearest its next level, as the classic AI picks among all
+    // topics (AiPlayer::DetermineResearchProjects); upgrades without gold (bundle 54: the classic AI upgraded its planes
+    // to 27-35 hits, Jev had no research and 0-8 credits a game)
+    int32_t best_topic = RESEARCH_TOPIC_ATTACK;
+
+    for (const int32_t topic : {RESEARCH_TOPIC_ARMOR, RESEARCH_TOPIC_HITS}) {
+        if (UnitsManager_TeamInfo[m_team].research_topics[topic].turns_to_complete <
+            UnitsManager_TeamInfo[m_team].research_topics[best_topic].turns_to_complete) {
+            best_topic = topic;
+        }
+    }
+
+    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+         ++it) {
+        if ((*it).team == m_team && (*it).GetUnitType() == RESEARCH && (*it).GetOrder() == ORDER_POWER_ON &&
+            (*it).GetOrderState() != ORDER_STATE_INIT && (*it).research_topic != best_topic) {
+            ResearchMenu_UpdateResearchProgress(m_team, (*it).research_topic, -1);
+            (*it).research_topic = best_topic;
+            ResearchMenu_UpdateResearchProgress(m_team, (*it).research_topic, 1);
+        }
+    }
 }
 
 bool JevAi::ReleaseFinishedUnit() {
@@ -4283,6 +4497,15 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 continue;
             }
 
+        } else if (unit_type == RESEARCH) {
+            // research from the raw materials that pile up (bundle 54: fm51noreach-200 stored 109 on average at turn 120,
+            // 260 at turn 160), up to 2, with a spare power and a spare worker
+            if (factories == 0 || counts.raw_stock < 100 || CountOwnUnits(RESEARCH) + CountPendingSites(RESEARCH) >= 2 ||
+                power_generated - power_needed < Cargo_GetPowerConsumptionRate(RESEARCH) ||
+                workers_given - workers_needed < 1) {
+                continue;
+            }
+
         } else if (unit_type != MININGST && unit_type != GUNTURRT && unit_type != ANTIMSSL && unit_type != ARTYTRRT) {
             continue;
         }
@@ -4659,6 +4882,12 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 // offered only when the base storage is nearly full (j8-bundle8: chosen 30 times of 31)
                 m_options.back().script = "the base storage is nearly full";
 
+            } else if (unit_type == RESEARCH) {
+                m_options.back().script = "raw materials pile up: a Research Centre";
+
+            } else if (unit_type == COMMTWR && counts.raw_stock >= 150) {
+                m_options.back().script = "raw materials pile up: a Gold Refinery";
+
             } else if (unit_type == HABITAT && eco_possible && HasOrBuilds(LANDPLT) &&
                        workers_given - workers_needed < 1 &&
                        std::none_of(m_sites.begin(), m_sites.end(),
@@ -4707,7 +4936,18 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                               " raw materials instead";
                 fast.data["speed"] = {{"rate", rate}, {"turns", speed_turns}, {"cost", speed_cost}};
                 fastest_turns = speed_turns;
-                m_options.push_back(fast);
+
+                // a mine only at the fastest rate the cargo pays for: each turn sooner mines more than the extra
+                // costs (bundle 50; the user, 2026-11-18: "no way to build a mine using 56 raw, in 5 turns?"; jd50a
+                // world 9: 17 mine orders at x1 by Constructors carrying 24 to 60)
+                if (unit_type == MININGST) {
+                    fast.key = normal.key;
+                    m_options.back() = fast;
+
+                } else {
+                    m_options.push_back(fast);
+                }
+
                 break;
             }
         }
@@ -4724,7 +4964,8 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
     const bool first_eco_started = HasOrBuilds(GREENHSE);
 
     for (Option& option : m_options) {
-        if (option.action != Action::BUILD || option.build_rate != 1 || !option.data.contains("eco_limit_fix") ||
+        if (option.action != Action::BUILD || (option.build_rate != 1 && option.unit_type != MININGST) ||
+            !option.data.contains("eco_limit_fix") ||
             option.data["eco_limit_fix"].value("limit", "") != "fuel" ||
             (option.data["eco_limit_fix"].value("when", "") != "now" && !first_eco_started)) {
             continue;
@@ -4750,6 +4991,19 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
     // a low raw materials income: the richest mine, without a question, once the first Eco-sphere is started (the first
     // points come first, j12-bundle12) and while no other mine is on its way (j14-long200: one mine on 8 raw for 85 to
     // 100 turns while the classic AI had 4 to 6; its economy outgrew Jev's from turn 50 and wiped Jev out)
+    // the fastest row the cargo pays for of the same building on the same site (bundle 50: mines were all built at x1,
+    // 12 turns, by Constructors that carried enough for 6 or 5)
+    const auto fastest_row = [this](Option* option) {
+        for (Option& other : m_options) {
+            if (other.action == option->action && other.unit_type == option->unit_type &&
+                other.destination == option->destination && other.build_rate > option->build_rate) {
+                option = &other;
+            }
+        }
+
+        return option;
+    };
+
     if (!fuel_fix && first_eco_started) {
         Cargo mining;
         Cargo mining_capacity;
@@ -4777,7 +5031,7 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
 
         if (mining.raw < income_target && !mine_on_its_way) {
             for (Option& option : m_options) {
-                if (option.action != Action::BUILD || option.build_rate != 1 || option.unit_type != MININGST ||
+                if (option.action != Action::BUILD || option.unit_type != MININGST ||
                     !option.data.contains("resources")) {
                     continue;
                 }
@@ -4788,6 +5042,10 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                     income_fix = &option;
                 }
             }
+        }
+
+        if (income_fix) {
+            income_fix = fastest_row(income_fix);
         }
 
         if (income_fix && income_fix->script.empty()) {
@@ -4933,8 +5191,19 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             const bool have_base = GetBaseCenter(base_center, base_extent) || GetBasePosition(base_center);
 
             for (Option& option : m_options) {
-                if (option.action == Action::BUILD && option.unit_type == MININGST && option.build_rate == 1 &&
+                if (option.action == Action::BUILD && option.unit_type == MININGST &&
                     option.data.contains("resources")) {
+                    // not the site another Constructor walks to (je44b w0 s42: both sent 18 cells to one site on turns
+                    // 63 and 66, the second gave it up there and walked 15 cells back)
+                    const Point destination = option.destination;
+
+                    if (std::any_of(m_sites.begin(), m_sites.end(), [destination, builder](const Site& pending) {
+                            return pending.unit_type == MININGST && pending.site == destination &&
+                                   pending.unit_id != builder->GetId();
+                        })) {
+                        continue;
+                    }
+
                     if (no_factory && (InMobileThreatReach(builder, option.destination) ||
                                        (have_base && JevAi_GetDistance(base_center, option.destination) >
                                                          base_extent + 8))) {
@@ -4949,7 +5218,40 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 }
             }
 
+            // the fastest row its cargo pays for; a top-up first when the base stores what a full-speed mine costs
+            // (the user, 2026-11-18: "no way to build a mine using 56 raw, in 5 turns?")
+            Option* top_up = nullptr;
+
             if (mine) {
+                mine = fastest_row(mine);
+
+                int32_t full_turns;
+                const int32_t full_cost = JevAi_GetFastestBuildCost(
+                    builder, MININGST, builder->GetBaseValues()->GetAttribute(ATTRIB_STORAGE), &full_turns);
+
+                if (builder->storage < full_cost) {
+                    for (Option& option : m_options) {
+                        if (option.action == Action::REFILL && option.data.value("action", "") == "refill" &&
+                            option.data.value("base_raw", 0) >= full_cost - builder->storage &&
+                            option.data.value("amount", 0) >= full_cost - builder->storage) {
+                            top_up = &option;
+
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (top_up) {
+                for (Option& option : m_options) {
+                    if (&option != top_up) {
+                        option.script.clear();
+                    }
+                }
+
+                top_up->script = "the mine Constructor tops up for a fast mine";
+
+            } else if (mine) {
                 for (Option& option : m_options) {
                     if (&option != mine) {
                         option.script.clear();
@@ -5188,7 +5490,8 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
                         (*it).GetBuildList().GetCount() > 0 && (*it).GetConstructedUnitType() == unit_type;
             }
 
-            if (combat < 3 || have >= 1) {
+            // two Repair Units for a Defend group of 8 while raw materials pile up (bundle 54)
+            if (combat < 3 || have >= ((unit_type == REPAIR && combat >= 8 && materials.raw >= 100) ? 2 : 1)) {
                 continue;
             }
 
@@ -5198,8 +5501,8 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
             place_data = {{"group", unit_type == REPAIR ? "defend_repair" : "defend_supply"}, {"has", 0}, {"size", 1}};
 
             // a repaired unit is a unit not lost (j8-bundle8: Jev lost 50 units and buildings, never had a Repair Unit)
-            if (unit_type == REPAIR && m_lost_by_type[REPAIR] < 2) {
-                script = "the Defend group has no Repair Unit";
+            if (unit_type == REPAIR && (m_lost_by_type[REPAIR] < 2 || materials.raw >= 100)) {
+                script = have == 0 ? "the Defend group has no Repair Unit" : "raw materials pile up: a second Repair Unit";
             }
 
         } else if (unit_type == SURVEYOR) {
@@ -5215,8 +5518,12 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
 
             // after turn 130 one Surveyor at most (bundle 44, Fable's review: about 190 Surveyors produced after turn 140
             // in 36 games against 33 mine orders, 246 lost after turn 90)
+            // two until the ground near the base is surveyed, then one after turn 130 (bundle 51: je44b-200 world 3,
+            // 64-80% of the land within 14 cells surveyed by turn 80 and rich sites 4-12 cells out never found)
+            const bool ground_known = GetSurveyedShare(14) >= 90 && GetSurveyedShare(24) >= 80;
+
             if (surveyors >= 4 || recent_losses >= 3 || !HasOpenSurveyWork() ||
-                (GameManager_TurnCounter > 130 && surveyors >= 1)) {
+                (GameManager_TurnCounter > 130 && surveyors >= 1 && ground_known)) {
                 continue;
             }
 
@@ -5252,7 +5559,12 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
 
             const bool work_waits = IsAirDefenseWanted() || connectors_waiting >= 4;
 
-            if (have < (work_waits ? JevAi_EngineersWorkWaits : JevAi_Engineers) &&
+            // more while raw materials pile up: the builders' time, not the rules, held back what gets built (bundle 54;
+            // fm53-200: 239 loads for Missile Launchers, 140 built)
+            const int32_t engineers_wanted = std::max(work_waits ? JevAi_EngineersWorkWaits : JevAi_Engineers,
+                                                      materials.raw >= 200 ? 8 : materials.raw >= 100 ? 6 : 0);
+
+            if (have < engineers_wanted &&
                 m_lost_by_type[ENGINEER] < JevAi_EngineerLosses) {
                 script = "the base needs Engineers";
             }
@@ -5279,6 +5591,10 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
                 // the mine Constructor builds only mines: two more for the plants, the Eco-spheres and the power
                 // (Fable's advice, 2026-11-16: bundle 22's plants were ordered, not standing, for want of builders)
                 script = "the mine Constructor leaves one builder for the rest";
+
+            } else if (constructors < 4 && materials.raw >= 150) {
+                // bundle 54: the stock pays for more large buildings at a time
+                script = "raw materials pile up: another Constructor";
             }
 
         } else if (unit_type == SCANNER) {
@@ -5775,6 +6091,30 @@ int32_t JevAi::ScriptDefender(UnitInfo* unit) {
         }
     }
 
+    // the far mine's escort: the two front line units of the Defend group nearest to the mine Constructor's site far
+    // out post there while it walks and builds (bundle 51; the user's list, 2026-11-18: escorts for far mines)
+    Point far_mine;
+
+    if (unit->GetUnitType() != SP_FLAK && GetFarMineSite(far_mine)) {
+        const int32_t own_distance = JevAi_GetDistance(position, far_mine);
+        int32_t closer = 0;
+
+        for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+             it != it_end && closer < 2; ++it) {
+            if (it->Get() == unit || !IsDefender(it->Get()) || (*it).GetUnitType() == SP_FLAK) {
+                continue;
+            }
+
+            const int32_t distance = JevAi_GetDistance(Point((*it).grid_x, (*it).grid_y), far_mine);
+
+            closer += distance < own_distance || (distance == own_distance && (*it).GetId() < unit->GetId());
+        }
+
+        if (closer < 2) {
+            return ScriptToPost(unit, far_mine, "the far mine's escort");
+        }
+    }
+
     if (!GetThreatAnchor(anchor, origin, enemy_known)) {
         return 0;
     }
@@ -6127,6 +6467,65 @@ bool JevAi::HasOpenSurveyWork() {
     return false;
 }
 
+int32_t JevAi::GetSurveyedShare(int32_t radius) const {
+    // the share of land within `radius` cells of the survey center (a square, as LogSurvey counts) the team surveyed
+    const uint16_t surveyed_bit = UnitsManager_TeamInfo[m_team].team_units->hash_team_id;
+    const Point center = m_survey_center;
+    int32_t land = 0;
+    int32_t surveyed = 0;
+
+    if (center.x < 0) {
+        return 0;
+    }
+
+    for (int32_t x = center.x - radius; x <= center.x + radius; ++x) {
+        for (int32_t y = center.y - radius; y <= center.y + radius; ++y) {
+            if (!JevAi_IsInsideMap(Point(x, y)) || Access_GetSurfaceType(x, y) != SURFACE_TYPE_LAND) {
+                continue;
+            }
+
+            ++land;
+            surveyed += (ResourceManager_CargoMap[ResourceManager_MapSize.x * y + x] & surveyed_bit) != 0;
+        }
+    }
+
+    return land ? 100 * surveyed / land : 100;
+}
+
+bool JevAi::GetFarMineSite(Point& site) const {
+    // the mine Constructor's site, walked to or being built, more than 6 cells beyond the base's buildings (bundle 51:
+    // je44b-200 world 0 seed 101, the mine Constructor went alone to a raw 15 site 20 cells out and died there)
+    Point center;
+    int32_t extent;
+
+    if (m_mine_constructor == 0 || !GetBaseCenter(center, extent)) {
+        return false;
+    }
+
+    for (const Site& pending : m_sites) {
+        if (pending.unit_id == m_mine_constructor && pending.unit_type == MININGST &&
+            JevAi_GetDistance(center, pending.site) > extent + 6) {
+            site = pending.site;
+
+            return true;
+        }
+    }
+
+    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End(); it != it_end;
+         ++it) {
+        if ((*it).team == m_team && (*it).hits > 0 && (*it).GetId() == m_mine_constructor &&
+            (*it).GetOrder() == ORDER_BUILD && (*it).GetBuildList().GetCount() > 0 &&
+            (*it).GetConstructedUnitType() == MININGST &&
+            JevAi_GetDistance(center, Point((*it).grid_x, (*it).grid_y)) > extent + 6) {
+            site = Point((*it).grid_x, (*it).grid_y);
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void JevAi::LogSurvey() const {
     // every 20 turns: how far the laps got, how much land near the survey center is surveyed, the rich raw sites known
     const uint16_t surveyed_bit = UnitsManager_TeamInfo[m_team].team_units->hash_team_id;
@@ -6249,6 +6648,21 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
 
         return 1;
     };
+
+    // hit last turn: back toward the survey center, its lap side given up for the others (bundle 51)
+    if (const auto hit = m_surveyor_hits.find(unit->GetId());
+        hit != m_surveyor_hits.end() && GameManager_TurnCounter - hit->second <= 1) {
+        m_survey_claims.erase(unit->GetId());
+
+        if (JevAi_GetDistance(position, center) > 3) {
+            const Point back = JevAi_Ahead(position, center, std::max(1, static_cast<int32_t>(unit->speed)));
+
+            SDL_Log("Jev %s: Surveyor at %s was hit: it pulls back toward %s.", GetTeamName(),
+                    JevAi_FormatPoint(position).c_str(), JevAi_FormatPoint(back).c_str());
+
+            return go(back);
+        }
+    }
 
     // a fuel or raw find within a short walk: a deposit's halo raises every second cell for about 4 cells around it
     // (ResourceAllocator::Optimize), so a raw cell of 4 to 11 points to a richer one 2 cells on, as the classic AI's
@@ -7565,6 +7979,10 @@ void JevAi::UnitAttacked(UnitInfo* target, UnitInfo* attacker) {
         return;
     }
 
+    if (target->team == m_team && target->GetUnitType() == SURVEYOR) {
+        m_surveyor_hits[target->GetId()] = GameManager_TurnCounter;
+    }
+
     if (attacker->flags & MOBILE_AIR_UNIT) {
         if (attacker->GetUnitType() == BOMBER) {
             m_enemy_plane_hits = std::max(m_enemy_plane_hits, attacker->GetBaseValues()->GetAttribute(ATTRIB_HITS));
@@ -7586,6 +8004,15 @@ void JevAi::UnitAttacked(UnitInfo* target, UnitInfo* attacker) {
         }
 
         return;
+    }
+
+    // where an enemy ground unit or building fired from at the team (bundle 55)
+    if (target->team == m_team) {
+        m_ground_strikes.push_back({Point(attacker->grid_x, attacker->grid_y), GameManager_TurnCounter});
+
+        if (m_ground_strikes.size() > 200) {
+            m_ground_strikes.erase(m_ground_strikes.begin());
+        }
     }
 
     // an enemy building that fired is remembered for good, like one seen: raids and posts keep out of its reach
@@ -9934,6 +10361,7 @@ void JevAi::BeginTurn() {
         m_scout_losses.clear();
         m_builder_losses.clear();
         m_survey_losses.clear();
+        m_surveyor_hits.clear();
         m_threat_hits.clear();
         m_charge = GroupCharge{};
         m_survey_claims.clear();
@@ -9949,6 +10377,7 @@ void JevAi::BeginTurn() {
         m_attacks.clear();
         m_air_attacks.clear();
         m_air_strikes.clear();
+        m_ground_strikes.clear();
         m_enemy_tank_armor = 0;
         m_enemy_plane_hits = 0;
         m_enemy_plane_armor = 0;
@@ -9973,6 +10402,7 @@ void JevAi::BeginTurn() {
         m_defend_spotter = 0;
         m_raid_spotter = 0;
         m_mine_constructor = 0;
+        m_launcher_engineers.clear();
         m_miner_saving_turn = -100;
         m_miner_saving_since = -100;
         m_defend_scanner = 0;
@@ -10006,6 +10436,8 @@ void JevAi::BeginTurn() {
     m_turn_failed_moves = 0;
     m_turn_builds = 0;
     m_turn_attacks = 0;
+    m_defenses_fired.clear();
+    DetermineResearch();
     m_turn_exit_clears = 0;
     m_turn_cleared_units.clear();
     m_turn_ordered.clear();
@@ -10344,6 +10776,12 @@ void JevAi::BeginTurn() {
                 GetTeamName(), m_enemy_plane_hits, m_enemy_plane_armor, GetTurretAirDamage(), GetAirLayersNeeded(),
                 short_targets, targets, static_cast<int32_t>(weak.size()));
     }
+
+    if (m_enemy_seen && GameManager_TurnCounter % 10 == 0) {
+        SDL_Log("Jev %s: launchers: %d standing or ordered, count %d, %d dangerous gaps, %d launcher Engineers.",
+                GetTeamName(), CountOwnUnits(ANTIMSSL) + CountPendingSites(ANTIMSSL), GetLongRangeDefenseTarget(),
+                static_cast<int32_t>(GetLauncherGaps().size()), static_cast<int32_t>(m_launcher_engineers.size()));
+    }
 }
 
 void JevAi::LogMineGround() const {
@@ -10448,6 +10886,13 @@ bool JevAi::SetupStrategy() {
     const bool result = NoneAi::SetupStrategy();
 
     if (result) {
+        // the 7 Knights, better defense, whatever the strategy (bundle 54): Missile Launchers +1 range and +2 attack,
+        // Anti Aircraft +1 range and +2 attack (14 a hit on a 4-armor plane, two shots kill an 18-hit one), Gun Turrets
+        // +4 attack +2 armor +4 hits, Radars +2 scan. Jev plays a defense ring; the classic AI's pick follows its own
+        // strategy (fm51noreach-200: Clans D, E, F and H). A clan is every player's setup choice.
+        ResourceManager_GetSettings()->SetNumericValue(menu_team_clan_setting[m_team], TEAM_CLAN_7_KNIGHTS);
+        ResourceManager_InitClanUnitValues(m_team);
+
         // no Constructor bought (je30/je31/je32-200: a Constructor with raw materials costs 32 of the 50 credits,
         // the classic AI's combat unit no longer fits, and world 3's early Tanks killed both Constructors before
         // the first factory on turns 11 to 63; with the classic AI's Assault Gun or Missile Crawler they held)
@@ -10686,6 +11131,10 @@ bool JevAi::CheckEndTurn() {
                 }
 
                 if (!m_unit && ReleaseFinishedUnit()) {
+                    return true;
+                }
+
+                if (!m_unit && FireDefenses()) {
                     return true;
                 }
 
@@ -11252,6 +11701,43 @@ bool JevAi::CheckEndTurn() {
 
                 if (idle != m_idle_builders.end() && idle->second == signature) {
                     FinishUnit();
+
+                    return true;
+                }
+            }
+
+            // the launcher Engineers: a full load first when the base stores it, then the next Missile Launcher at the
+            // fastest row the load pays for: 7 turns with 40 raw materials instead of 11 with 22 (bundle 55; the user,
+            // 2026-11-18: "can we use 2x and 4x")
+            if (m_unit->GetUnitType() == ENGINEER && IsLongRangeDefenseWanted() && IsLauncherEngineer(&*m_unit)) {
+                const int32_t capacity = m_unit->GetBaseValues()->GetAttribute(ATTRIB_STORAGE);
+                auto refill = std::find_if(m_options.begin(), m_options.end(), [this, capacity](const Option& option) {
+                    return option.action == Action::REFILL && option.data.value("action", "") == "refill" &&
+                           option.data.value("base_raw", 0) >= capacity - m_unit->storage;
+                });
+
+                if (m_unit->storage < capacity && refill != m_options.end()) {
+                    const Option chosen = *refill;
+
+                    ApplyScripted(chosen, "a launcher Engineer fills up for a fast Missile Launcher");
+
+                    return true;
+                }
+
+                auto launcher = m_options.end();
+
+                for (auto option = m_options.begin(); option != m_options.end(); ++option) {
+                    if (option->action == Action::BUILD && option->unit_type == ANTIMSSL &&
+                        (launcher == m_options.end() ||
+                         (option->destination == launcher->destination && option->build_rate > launcher->build_rate))) {
+                        launcher = option;
+                    }
+                }
+
+                if (launcher != m_options.end()) {
+                    const Option chosen = *launcher;
+
+                    ApplyScripted(chosen, "a launcher Engineer builds the next Missile Launcher");
 
                     return true;
                 }

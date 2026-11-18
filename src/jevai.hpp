@@ -199,6 +199,8 @@ class JevAi final : public NoneAi {
     uint32_t m_raid_spotter{0};
     /// The Constructor that builds nothing but mines while a site is known (the user, 2026-11-16: mine-first).
     uint32_t m_mine_constructor{0};
+    /// Bundle 55: two Engineers that build only Missile Launchers while launchers are wanted.
+    std::vector<uint32_t> m_launcher_engineers;
     /// The last turn the mine Constructor saved up for a known site: the others start no other building.
     int32_t m_miner_saving_turn{-100};
     /// The first turn of the mine Constructor's current saving run: it saves 8 turns at most.
@@ -287,6 +289,9 @@ class JevAi final : public NoneAi {
     /// Where enemy aircraft struck on the last 30 turns: Anti Aircraft goes where they strike (Fable's advice,
     /// 2026-11-16: 26% of plane strikes landed inside Anti Aircraft range, planes did 31% of the last-30-turn damage).
     std::vector<std::pair<Point, int32_t>> m_air_strikes;
+    /// Where enemy ground units fired from at the team on the last turns: Missile Launchers go where none reaches them
+    /// (bundle 55; the user, 2026-11-18: "if there are gaps, that are dangerous, more launchers are needed").
+    std::vector<std::pair<Point, int32_t>> m_ground_strikes;
     /// The highest armor seen on an enemy Tank: the classic AI upgrades it (bundle 44).
     int32_t m_enemy_tank_armor{0};
     /// The most hit points and armor seen on an enemy Ground Attack Plane: the classic AI upgrades both after turn 100
@@ -366,6 +371,9 @@ class JevAi final : public NoneAi {
     bool IsSurveyWaypointPending(Point waypoint) const;
     /// Where Surveyors were lost and when: their stretch of lap is kept for later for 30 turns.
     std::vector<std::pair<Point, int32_t>> m_survey_losses;
+    /// The turn each Surveyor was last hit: it pulls back to the base for a turn and gives up its lap side (bundle 51:
+    /// je44b-200 4 to 11 Surveyors lost a game, world 3 seed 103 lost 11 on the side toward the enemy).
+    std::map<uint32_t, int32_t> m_surveyor_hits;
     /// The turn a Constructor last saved up for a mine: factories and Engineers leave the base stock to it.
     int32_t m_mine_saving_turn{-100};
     /// Enemy long range units (Rocket Launcher, Missile Crawler, Missile Cruiser, Assault Gun) were seen: the long
@@ -410,6 +418,8 @@ class JevAi final : public NoneAi {
     int32_t FindSurveyTarget(UnitInfo* unit, Point waypoint, Point& target) const;
     bool HasOpenSurveyWork();
     void LogSurvey() const;
+    int32_t GetSurveyedShare(int32_t radius) const;
+    bool GetFarMineSite(Point& site) const;
     /// The straight way from one cell to another crosses a death zone or the reach of an enemy that fired on the last
     /// turns.
     bool IsScoutRouteUnsafe(Point from, Point to) const;
@@ -494,6 +504,13 @@ class JevAi final : public NoneAi {
     bool IsFactoryExit(Point cell) const;
     bool ClearExit(UnitInfo* parent);
     bool ReleaseFinishedUnit();
+    /// Bundle 54: Missile Launchers fire on Jev's turn at the most dangerous enemy in range, Missile Crawlers first.
+    bool FireDefenses();
+    bool IsLauncherEngineer(UnitInfo* engineer);
+    std::vector<Point> GetLauncherGaps() const;
+    /// Bundle 54: Research Centres research attack, armor or hits, the topic nearest to its next level.
+    void DetermineResearch();
+    std::vector<uint32_t> m_defenses_fired;
     void BalanceEconomy();
     UnitInfo* FindIdleFactory() const;
     void AddMoveOptions(UnitInfo* unit);

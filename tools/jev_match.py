@@ -39,7 +39,7 @@ SLOTS = RUNS / 'slots'
 DEFAULT_EXE = ROOT / 'build' / 'windows-hotkeys' / 'max-port.exe'
 
 # files the game writes or that each slot needs its own copy of
-OWN_FILES = {'max-port.exe', 'settings.json', 'stdout.txt', 'console.log', '.busy', '.lock'}
+OWN_FILES = {'max-port.exe', 'max-port', 'xdg', 'settings.json', 'stdout.txt', 'console.log', '.busy', '.lock'}
 
 
 # the game plays sound through miniaudio from its first frame, before a hidden game turns sound off: switch it off
@@ -181,7 +181,16 @@ def main():
     run.mkdir(parents=True)
     with take_slot() as slot:
         port = free_port()
-        shutil.copy2(args.exe, slot / 'max-port.exe')
+        # a Windows build runs under wine; any other build runs natively (Linux: the slot is both the game's data
+        # folder and its preferences folder through XDG_DATA_DIRS and XDG_DATA_HOME, see ResourceManager_GetBasePath)
+        native = not args.exe.endswith('.exe')
+        if native:
+            shutil.copy2(args.exe, slot / 'max-port')
+            (slot / 'xdg').mkdir(exist_ok=True)
+            if not (slot / 'xdg' / 'max-port').is_symlink():
+                (slot / 'xdg' / 'max-port').symlink_to(slot.resolve())
+        else:
+            shutil.copy2(args.exe, slot / 'max-port.exe')
         silence(slot / 'settings.json')
         shutil.copy2(ROOT / 'tools' / 'jev_prompts.py', run / 'prompts.py')
         (slot / 'stdout.txt').unlink(missing_ok=True)
@@ -210,10 +219,15 @@ def main():
                     raise RuntimeError('Bridge did not start; see bridge.log')
                 print(f'{name}: {" ".join(game_args)} in {slot.name}, bridge port {port}', flush=True)
                 environment = dict(os.environ, MAX_JEV_BRIDGE_PORT=str(port))
+                if native:
+                    xdg = str((slot / 'xdg').resolve())
+                    environment.update(XDG_DATA_HOME=xdg, XDG_DATA_DIRS=xdg, SDL_VIDEODRIVER='dummy',
+                                       SDL_AUDIODRIVER='dummy')
                 # the game's stderr says why it stopped when it crashes (wine and C++ runtime messages)
                 with open(run / 'stderr.log', 'w') as game_errors:
                     hidden = [] if args.visible else ['--hidden']
-                    game = subprocess.Popen(['wine', 'max-port.exe', *game_args, *hidden], cwd=slot,
+                    command = [str(slot / 'max-port')] if native else ['wine', 'max-port.exe']
+                    game = subprocess.Popen([*command, *game_args, *hidden], cwd=slot,
                                             env=environment, stdout=subprocess.DEVNULL, stderr=game_errors)
                     # the game ends, the time is up, or the bridge stops (no Jev credits): a game without answers
                     # is no test
