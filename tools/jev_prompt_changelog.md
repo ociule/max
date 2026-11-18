@@ -3,6 +3,15 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-17/18: bundles 44 to 48 (advice review: armor, planes, builders; gold prototype)
+
+Paid: je44b $0.236. Kept: 8921ed3 bundle 44b (armor matchup rule, Anti Aircraft cap under heavy strikes, late
+builder protections): 18 games against bundle 40's 36, end turn 188.0 -> 191.2, alive 47% -> 50% (INCONCLUSIVE at margin
+8). Not kept (free mock filter): 44 (early Connector wait cost mining), 46/47 (gold: refineries built in every game but
+5 gold a turn displaces 5 raw at the mines, powered raw 20-30% lower), 48 (large builds wait for air cover: Constructor
+losses not lower). The mock filter's limits were loosened (worth at most 0.05 lower, powered raw at most 10% lower, end
+turn at most 8 lower: the worth ratio moves about +/-0.06 between 18-game mock arms).
+
 ## 2026-11-16/17 night: bundles 38 to 43b, Fable's advice (200 turns, 9 world:seed games x2)
 
 Method: a free mock filter of 18 games against the baseline's mock arm (tools/jev_compare.py: powered raw, factories,
