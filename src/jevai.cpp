@@ -1045,6 +1045,13 @@ static int32_t JevAi_GetProtectionWeight(ResourceID unit_type) {
     }
 }
 
+/// What the air defense protects: the buildings above, and the Missile Launchers (bundle 57: a launcher cannot shoot
+/// planes and Ground Attack Planes hit it 15 times in one game, fm55-200 w0 s101; none of them was a cover target
+/// before, only the Eco-sphere and base buildings were).
+static int32_t JevAi_GetAirProtectionWeight(ResourceID unit_type) {
+    return unit_type == ANTIMSSL ? 3 : JevAi_GetProtectionWeight(unit_type);
+}
+
 static bool JevAi_IsDefense(ResourceID unit_type) {
     return unit_type == GUNTURRT || unit_type == ARTYTRRT || unit_type == ANTIMSSL || unit_type == ANTIAIR;
 }
@@ -1643,7 +1650,7 @@ int32_t JevAi::GetAirCoversNeeded(ResourceID unit_type) const {
     // (j15-b14-long200: Eco-spheres first or second of what Ground Attack Planes hit in all 3 games), one over every
     // other building worth protecting; before, two over the Eco-spheres when the early air defense is due (mock
     // m-b15b: one turret covered the only Eco-sphere, the second early one was never built)
-    if (JevAi_GetProtectionWeight(unit_type) == 0) {
+    if (JevAi_GetAirProtectionWeight(unit_type) == 0) {
         return 0;
     }
 
@@ -1707,7 +1714,7 @@ std::vector<JevAi::StrikeCell> JevAi::GetWeakStrikeCells(int32_t* targets_short,
 
         if (needed > 0) {
             wanted.push_back({Point((*it).grid_x, (*it).grid_y), std::max(needed, layers),
-                              JevAi_GetProtectionWeight((*it).GetUnitType())});
+                              JevAi_GetAirProtectionWeight((*it).GetUnitType())});
         }
     }
 
@@ -2272,7 +2279,8 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
 
                 const Point at((*it).grid_x, (*it).grid_y);
                 const int32_t distance = JevAi_GetDistance(site, at);
-                const int32_t weight = JevAi_GetProtectionWeight((*it).GetUnitType());
+                const int32_t weight = is_air ? JevAi_GetAirProtectionWeight((*it).GetUnitType())
+                                                : JevAi_GetProtectionWeight((*it).GetUnitType());
 
                 if (is_air) {
                     // inside the base, among the buildings and where the Gun Turrets reach: Jev's air defense
@@ -2813,7 +2821,7 @@ bool JevAi::FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) 
     Point candidate;
     // a building planes go for stands where the turrets already reach once planes are seen; mines stand where the
     // raw is (bundle 49; the user, 2026-11-18: we can't afford a compact base, it would mean no mine expansions)
-    const bool air_covered_site = m_enemy_air_seen && unit_type != MININGST && JevAi_GetProtectionWeight(unit_type) > 0;
+    const bool air_covered_site = m_enemy_air_seen && unit_type != MININGST && JevAi_GetAirProtectionWeight(unit_type) > 0;
     const std::vector<Point> air_turrets = air_covered_site ? GetAntiAirTurretSites() : std::vector<Point>();
     const int32_t air_cover = air_covered_site ? GetAirCoverDistance() : 0;
     const int32_t air_layers = air_covered_site ? GetAirLayersNeeded() : 0;
@@ -11532,6 +11540,12 @@ bool JevAi::CheckEndTurn() {
 
             ComputeReach(&*m_unit);
             m_options.clear();
+
+            // scripted answers below (the charger's focused fire) reach Apply() before the question line at the end:
+            // with the commander's "command" still set, Apply took the answer for a commander order, no shot was
+            // fired and the unit was picked again, 63,000 times in one turn (fm55-200 w3 s203 turn 80, 110,000 to
+            // 230,000 log lines in 4 of 36 games; bundle 54 had 9)
+            m_question = is_construction ? "construction" : "military";
 
             const bool defender = IsDefender(&*m_unit);
 
