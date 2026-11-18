@@ -1151,6 +1151,11 @@ void JevAi::RememberEnemies() {
                 m_enemy_army[(*it).GetId()] = {turn, range > tank_range};
             }
 
+            // the armor of the enemy's Tanks, upgraded as the game goes (bundle 44)
+            if ((*it).GetUnitType() == TANK) {
+                m_enemy_tank_armor = std::max(m_enemy_tank_armor, (*it).GetBaseValues()->GetAttribute(ATTRIB_ARMOR));
+            }
+
             // range 8 and more: Rocket Launchers, Missile Crawlers, Missile Cruisers; an Assault Gun (6-7) is answered by
             // Jev's own (mock m-b16f-w3: an Assault Gun seen on turn 45 switched the only plant to a 12-turn Missile
             // Crawler on 8 raw a turn; nothing else came out and an Assault Gun destroyed the plant on turn 54)
@@ -1773,6 +1778,17 @@ std::vector<Point> JevAi::FindRemoteMineAirSites(UnitInfo* builder) const {
     return sites;
 }
 
+bool JevAi::IsOutclassedByArmor(ResourceID unit_type) const {
+    // the unit's attack less the enemy Tanks' armor is 4 or less: it barely scratches them (Fable's review,
+    // 2026-11-17: after turn 120 Jev's Tanks did about 4 a hit to enemy Tanks and Gun Turrets about 3, Missile
+    // Launchers 15, Missile Crawlers 10, Assault Guns 9; the classic AI upgrades armor with 4 Gold Refineries a game;
+    // Jev's Tanks killed 221 for 448 lost after turn 120)
+    return m_enemy_tank_armor > 0 &&
+           UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], unit_type)->GetAttribute(ATTRIB_ATTACK) -
+                   m_enemy_tank_armor <=
+               4;
+}
+
 bool JevAi::IsAirDefenseWanted() const {
     // an Anti Aircraft turret to build now
     // a remote mine's turret from the first mine on, planes seen or not
@@ -1783,7 +1799,14 @@ bool JevAi::IsAirDefenseWanted() const {
         // up to 2 more for each line out to a far mine (the user, 2026-11-15: a chain of air defense along it)
         const int32_t far_lines = static_cast<int32_t>(GetExposedLinks().size() + 6) / 7;
 
-        return CountAntiAirTurrets() < JevAi_MaxAntiAirTurrets + std::min(4, far_lines) && CountUncoveredAirTargets() > 0;
+        // 4 more once planes struck 15 times on the last 30 turns (bundle 44, Fable's review: 63% of plane damage from
+        // cells no Anti Aircraft reaches, lost bases had about 4 at turn 140, the classic AI ends with about 19)
+        const int32_t strikes = static_cast<int32_t>(std::count_if(
+            m_air_strikes.begin(), m_air_strikes.end(),
+            [](const auto& strike) { return GameManager_TurnCounter - strike.second <= 30; }));
+
+        return CountAntiAirTurrets() < JevAi_MaxAntiAirTurrets + std::min(4, far_lines) + (strikes >= 15 ? 4 : 0) &&
+               CountUncoveredAirTargets() > 0;
     }
 
     return IsEarlyAirDefense() && CountAntiAirTurrets() < JevAi_EarlyAntiAirTurrets && CountUncoveredAirTargets() > 0;
@@ -4133,6 +4156,12 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             continue;
         }
 
+        // no Gun Turret the enemy's armor outclasses: the raw materials go to Missile Launchers (bundle 44); the
+        // insurance turret comes before any armor is seen
+        if (unit_type == GUNTURRT && IsOutclassedByArmor(GUNTURRT)) {
+            continue;
+        }
+
         std::vector<Point> sites;
 
         if (unit_type == ANTIAIR) {
@@ -4175,6 +4204,23 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 continue;
             }
 
+            // a Connector or Radar waits while planes struck within 4 cells on the last 3 turns or a builder was lost
+            // there on the last 10 (bundle 44, Fable's review: 833 builders lost after turn 90, 39% to planes, half
+            // within 2 cells of a building; w0 s42: a Connector chain rebuilt over and over, 6 Engineers lost)
+            // (after turn 120 only: from the start it held the early connectors to new mines, mock jm44: powered raw at
+            // turn 80 26.0 -> 21.7)
+            if ((unit_type == CNCT_4W || unit_type == RADAR) && GameManager_TurnCounter > 120 &&
+                (std::any_of(m_air_strikes.begin(), m_air_strikes.end(),
+                             [site](const auto& strike) {
+                                 return GameManager_TurnCounter - strike.second <= 3 &&
+                                        JevAi_GetDistance(strike.first, site) <= 4;
+                             }) ||
+                 std::any_of(m_builder_losses.begin(), m_builder_losses.end(), [site](const auto& loss) {
+                     return GameManager_TurnCounter - loss.second <= 10 && JevAi_GetDistance(loss.first, site) <= 4;
+                 }))) {
+                continue;
+            }
+
             if (cost > builder->storage || IsGivenUpSite(site)) {
                 continue;
             }
@@ -4190,7 +4236,8 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                     }
                 }
 
-                if (walls_exit || (unit_type != ANTIAIR &&
+                // outclassed Gun Turrets do not count as cover that makes a Missile Launcher site redundant (bundle 44)
+                if (walls_exit || (unit_type != ANTIAIR && !(unit_type == ANTIMSSL && IsOutclassedByArmor(GUNTURRT)) &&
                                    GetDefenseCoverage(unit_type, site)["defenses_covering_site"].get<int32_t>() >= 3)) {
                     continue;
                 }
@@ -4854,13 +4901,17 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
     // the commander's size, and up to 4 more while raw materials pile up; only the commander's places are filled
     // without a question
     const int32_t defend_size = m_defend_size + m_surplus_places;
-    const int32_t long_range_size = (defend_size + 1) / 2;
+    // three quarters long range once the enemy's armor outclasses Tanks: Assault Guns and Missile Crawlers take the
+    // places (bundle 44)
+    const bool tanks_outclassed = IsOutclassedByArmor(TANK);
+    const int32_t long_range_size = tanks_outclassed ? (defend_size * 3 + 3) / 4 : (defend_size + 1) / 2;
     const int32_t long_range_open = long_range_size - long_range - CountInProduction(false, false, false, false, true);
     const int32_t front_in_production =
         CountInProduction(true, false, false) - CountInProduction(false, false, false, false, true);
     const int32_t front_open = (defend_size - long_range_size) - (combat - long_range) - front_in_production;
     const int32_t front_open_commanded =
-        (m_defend_size - (m_defend_size + 1) / 2) - (combat - long_range) - front_in_production;
+        (m_defend_size - (tanks_outclassed ? (m_defend_size * 3 + 3) / 4 : (m_defend_size + 1) / 2)) -
+        (combat - long_range) - front_in_production;
     // one Mobile Anti Aircraft per Defend group of up to 7, two for a larger one
     // with the places the surplus adds (j12-bundle12 world 9: one Mobile Anti Aircraft for up to 10 units)
     const int32_t anti_air_size = m_enemy_air_seen ? 1 + (m_defend_size + m_surplus_places) / 8 : 0;
@@ -4928,6 +4979,11 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
 
             if (unit_type == MISSLLCH && crawler_wanted) {
                 script = "enemy long range units were seen: a Missile Crawler outranges them";
+            }
+
+            // an Assault Gun for an open long range place once the enemy's armor outclasses Tanks (bundle 44)
+            if (unit_type == ARTILLRY && is_long_range && tanks_outclassed && !crawler_wanted && long_range_open > 0) {
+                script = "the enemy's armor outclasses Tanks: an Assault Gun";
             }
 
             // a Tank for an open front line place (j8-bundle8: chosen 66 times of 76)
@@ -5026,7 +5082,10 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
                     return GameManager_TurnCounter - loss.second < 30;
                 }));
 
-            if (surveyors >= 4 || recent_losses >= 3 || !HasOpenSurveyWork()) {
+            // after turn 130 one Surveyor at most (bundle 44, Fable's review: about 190 Surveyors produced after turn 140
+            // in 36 games against 33 mine orders, 246 lost after turn 90)
+            if (surveyors >= 4 || recent_losses >= 3 || !HasOpenSurveyWork() ||
+                (GameManager_TurnCounter > 130 && surveyors >= 1)) {
                 continue;
             }
 
@@ -9754,6 +9813,7 @@ void JevAi::BeginTurn() {
         m_attacks.clear();
         m_air_attacks.clear();
         m_air_strikes.clear();
+        m_enemy_tank_armor = 0;
         m_raw_history.clear();
         m_surplus_places = 0;
         m_raw_surplus = false;

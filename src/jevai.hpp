@@ -287,6 +287,8 @@ class JevAi final : public NoneAi {
     /// Where enemy aircraft struck on the last 30 turns: Anti Aircraft goes where they strike (Fable's advice,
     /// 2026-11-16: 26% of plane strikes landed inside Anti Aircraft range, planes did 31% of the last-30-turn damage).
     std::vector<std::pair<Point, int32_t>> m_air_strikes;
+    /// The highest armor seen on an enemy Tank: the classic AI upgrades it (bundle 44).
+    int32_t m_enemy_tank_armor{0};
     /// Enemy aircraft that the unit cannot shoot at hit units near the cell on the last 2 turns, or can hit it there
     /// now.
     bool IsAirThreatened(UnitInfo* unit, Point cell) const;
@@ -454,6 +456,7 @@ class JevAi final : public NoneAi {
     int32_t CountUncoveredAirTargets(bool eco_spheres_only = false) const;
     int32_t GetAirCoversNeeded(ResourceID unit_type) const;
     bool IsAirDefenseWanted() const;
+    bool IsOutclassedByArmor(ResourceID unit_type) const;
     bool IsEarlyAirDefense() const;
     bool GetEcoSphereCenter(Point& center) const;
     int32_t CountFreeEngineers(const UnitInfo* except) const;
