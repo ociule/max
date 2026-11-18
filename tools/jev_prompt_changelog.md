@@ -3,6 +3,20 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-18: bundle 49, the air ring
+
+Paid: je49 $0.235. Kept as the working baseline: bundle 49 (the classic AI's planes strike from the cell of least
+projected damage and only when it is below their hits; Jev now maps the cells planes strike its buildings and in-base
+builders from, wants one turret in reach of each, two once planes outgrow one turret's 24 damage, places turrets where
+the most weak cells are, measures reach as the game does (squared distance), drops turrets for finished field
+connectors, and prefers turret-covered sites for core buildings). Mock filter against jm44b: worth 0.58 -> 0.63, alive
+7 -> 10, raw at turn 80 92%. Paid against je44b (18 games): end turn 191.2 -> 190.2, alive 9 -> 11, worth at 140 0.70 ->
+0.67, raw at 120 35.2 -> 33.1; plane strikes 112.7 -> 84.1 a game, builder kills by planes in the base 126 -> 110, but
+Scouts and Missile Crawlers took more, builder losses in the base 15.6 -> 16.6. INCONCLUSIVE at margin 8. Turret stats
+from PATCHES.RES: Anti Aircraft attack 16, 2 shots, range 8; Ground Attack Plane 18 hits, armor 4, upgraded by the
+classic AI to 27-35 hits and armor 5-7 after turn 100. Jev has 0-8 credits a game: no upgrades without gold. From now on
+paid batches are stacked over 2-3 mock-passed bundles (the user).
+
 ## 2026-11-17/18: bundles 44 to 48 (advice review: armor, planes, builders; gold prototype)
 
 Paid: je44b $0.236. Kept: 8921ed3 bundle 44b (armor matchup rule, Anti Aircraft cap under heavy strikes, late

@@ -289,6 +289,10 @@ class JevAi final : public NoneAi {
     std::vector<std::pair<Point, int32_t>> m_air_strikes;
     /// The highest armor seen on an enemy Tank: the classic AI upgrades it (bundle 44).
     int32_t m_enemy_tank_armor{0};
+    /// The most hit points and armor seen on an enemy Ground Attack Plane: the classic AI upgrades both after turn 100
+    /// (bundle 49: 18 hits before turn 100, up to 35 after turn 140; Jev's turret hits fell from 12 to 9-11).
+    int32_t m_enemy_plane_hits{0};
+    int32_t m_enemy_plane_armor{0};
     /// Enemy aircraft that the unit cannot shoot at hit units near the cell on the last 2 turns, or can hit it there
     /// now.
     bool IsAirThreatened(UnitInfo* unit, Point cell) const;
@@ -455,6 +459,16 @@ class JevAi final : public NoneAi {
     std::vector<Point> GetAntiAirTurretSites() const;
     int32_t CountUncoveredAirTargets(bool eco_spheres_only = false) const;
     int32_t GetAirCoversNeeded(ResourceID unit_type) const;
+    /// The air ring (bundle 49): the cells a plane strikes the base from and how many more turrets each needs.
+    struct StrikeCell {
+        Point cell;
+        int32_t deficit;
+        int32_t weight;
+    };
+    int32_t GetTurretAirDamage() const;
+    int32_t GetAirLayersNeeded() const;
+    std::vector<StrikeCell> GetWeakStrikeCells(int32_t* targets_short = nullptr, int32_t* targets = nullptr,
+                                               bool eco_spheres_only = false) const;
     bool IsAirDefenseWanted() const;
     bool IsOutclassedByArmor(ResourceID unit_type) const;
     bool IsEarlyAirDefense() const;

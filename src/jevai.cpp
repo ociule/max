@@ -173,6 +173,12 @@ static int32_t JevAi_GetDistance(Point a, Point b) {
     return static_cast<int32_t>(SDL_sqrt(Access_GetSquaredDistance(a, b)));
 }
 
+/// Within `range` as the game measures it: the squared distance, not rounded down (bundle 49: a turret 3 across and 3
+/// down from a building, 4.24 away, counted as 4 and covering it; a plane on the far side was 8.2 from the turret).
+static bool JevAi_InReach(Point a, Point b, int32_t range) {
+    return Access_GetSquaredDistance(a, b) <= range * range;
+}
+
 /// The cell `cells` steps from `from` toward `toward`, no farther than `toward`.
 static Point JevAi_Ahead(Point from, Point toward, int32_t cells);
 
@@ -1114,6 +1120,11 @@ void JevAi::RememberEnemies() {
     for (auto it = UnitsManager_MobileAirUnits.Begin(), it_end = UnitsManager_MobileAirUnits.End(); it != it_end; ++it) {
         if ((*it).team != m_team && (*it).team != PLAYER_TEAM_ALIEN && (*it).hits > 0 && (*it).IsVisibleToTeam(m_team)) {
             UnitSpotted(it->Get());
+
+            if ((*it).GetUnitType() == BOMBER) {
+                m_enemy_plane_hits = std::max(m_enemy_plane_hits, (*it).GetBaseValues()->GetAttribute(ATTRIB_HITS));
+                m_enemy_plane_armor = std::max(m_enemy_plane_armor, (*it).GetBaseValues()->GetAttribute(ATTRIB_ARMOR));
+            }
         }
     }
 
@@ -1618,12 +1629,48 @@ int32_t JevAi::GetAirCoversNeeded(ResourceID unit_type) const {
     return unit_type == GREENHSE && IsEarlyAirDefense() ? 2 : 0;
 }
 
-int32_t JevAi::CountUncoveredAirTargets(bool eco_spheres_only) const {
-    // buildings worth protecting that fewer air defenses cover than they need
-    const int32_t cover = GetAirCoverDistance();
+int32_t JevAi::GetTurretAirDamage() const {
+    // what one Anti Aircraft turret does to a plane in a turn, as the classic AI's damage map counts it: attack less
+    // the plane's armor, times shots (AiPlayer::UpdateThreatMaps)
+    const int32_t attack =
+        UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], ANTIAIR)->GetAttribute(ATTRIB_ATTACK);
+    const int32_t shots =
+        UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], ANTIAIR)->GetAttribute(ATTRIB_ROUNDS);
+    const int32_t armor =
+        m_enemy_plane_armor > 0
+            ? m_enemy_plane_armor
+            : UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], BOMBER)->GetAttribute(ATTRIB_ARMOR);
+
+    return std::max(1, shots) * std::max(1, attack - armor);
+}
+
+int32_t JevAi::GetAirLayersNeeded() const {
+    // a plane strikes from the cell where the damage it expects is least, and only when that is below its hit points
+    // (AiAttack_ChooseSiteForAttacker, TaskAttack::MoveCombatUnit): every cell it could strike from needs enough
+    // turrets in reach to destroy it. One turret does 24 to an 18-hit plane; upgraded planes of 27 to 35 hits need two
+    // (the user, 2026-11-18: grouping turrets is a late game concern, like upgrading)
+    const int32_t hits =
+        m_enemy_plane_hits > 0
+            ? m_enemy_plane_hits
+            : UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], BOMBER)->GetAttribute(ATTRIB_HITS);
+    const int32_t damage = GetTurretAirDamage();
+
+    return std::clamp((hits + damage - 1) / damage, 1, 3);
+}
+
+std::vector<JevAi::StrikeCell> JevAi::GetWeakStrikeCells(int32_t* targets_short, int32_t* targets,
+                                                         bool eco_spheres_only) const {
+    // the cells planes strike the base's buildings and working builders from with fewer turrets in reach than the
+    // target needs: the gaps the classic AI's planes probe for (the user, 2026-11-18: "they probe around the base
+    // defenses, looking for spots uncovered by AA"). Finished connectors are left out: cheap, rebuilt by Engineers
+    const int32_t turret_range =
+        UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], ANTIAIR)->GetAttribute(ATTRIB_RANGE);
+    const int32_t plane_range =
+        UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], BOMBER)->GetAttribute(ATTRIB_RANGE);
+    const int32_t layers = m_enemy_air_seen ? GetAirLayersNeeded() : 0;
     const std::vector<Point> turrets = GetAntiAirTurretSites();
-    const std::vector<Point> exposed = (m_enemy_air_seen && !eco_spheres_only) ? GetExposedLinks() : std::vector<Point>();
-    int32_t count = 0;
+    std::vector<std::tuple<Point, int32_t, int32_t>> wanted;
+    std::map<std::pair<int32_t, int32_t>, StrikeCell> weak;
 
     for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
          ++it) {
@@ -1631,29 +1678,97 @@ int32_t JevAi::CountUncoveredAirTargets(bool eco_spheres_only) const {
             continue;
         }
 
-        const Point here((*it).grid_x, (*it).grid_y);
-        const int32_t needed =
-            ((*it).GetUnitType() == CNCT_4W && std::find(exposed.begin(), exposed.end(), here) != exposed.end())
-                ? 1
-                : GetAirCoversNeeded((*it).GetUnitType());
+        const int32_t needed = GetAirCoversNeeded((*it).GetUnitType());
 
-        if (needed == 0) {
-            continue;
+        if (needed > 0) {
+            wanted.push_back({Point((*it).grid_x, (*it).grid_y), std::max(needed, layers),
+                              JevAi_GetProtectionWeight((*it).GetUnitType())});
+        }
+    }
+
+    // builders working inside the base once planes are seen: 44% of the builders lost there fell to Ground Attack
+    // Planes (bundles 40 and 44b, 54 games)
+    Point center;
+    int32_t extent;
+
+    if (m_enemy_air_seen && !eco_spheres_only && GetBaseCenter(center, extent)) {
+        for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+             it != it_end; ++it) {
+            if ((*it).team == m_team && (*it).hits > 0 && JevAi_IsBuilder((*it).GetUnitType()) &&
+                (*it).GetOrder() == ORDER_BUILD && (*it).GetBuildList().GetCount() > 0 &&
+                (*it).GetConstructedUnitType() != CNCT_4W && (*it).GetConstructedUnitType() != ROAD &&
+                JevAi_InReach(Point((*it).grid_x, (*it).grid_y), center, extent + 1)) {
+                wanted.push_back({Point((*it).grid_x, (*it).grid_y), layers, 2});
+            }
+        }
+    }
+
+    int32_t short_count = 0;
+
+    for (const auto& [at, needed, weight] : wanted) {
+        bool short_of_cover = false;
+
+        for (int32_t dx = -plane_range; dx <= plane_range; ++dx) {
+            for (int32_t dy = -plane_range; dy <= plane_range; ++dy) {
+                const Point cell(at.x + dx, at.y + dy);
+
+                if (dx * dx + dy * dy > plane_range * plane_range || !JevAi_IsInsideMap(cell)) {
+                    continue;
+                }
+
+                const int32_t covers = static_cast<int32_t>(
+                    std::count_if(turrets.begin(), turrets.end(),
+                                  [cell, turret_range](Point turret) { return JevAi_InReach(turret, cell, turret_range); }));
+
+                if (covers >= needed) {
+                    continue;
+                }
+
+                short_of_cover = true;
+
+                StrikeCell& entry = weak[{cell.x, cell.y}];
+
+                entry.cell = cell;
+                entry.deficit = std::max(entry.deficit, needed - covers);
+                entry.weight = std::max(entry.weight, std::max(weight, 1));
+            }
         }
 
-        const Point at((*it).grid_x, (*it).grid_y);
-        const int32_t covers = static_cast<int32_t>(std::count_if(
-            turrets.begin(), turrets.end(), [at, cover](Point turret) { return JevAi_GetDistance(turret, at) <= cover; }));
-
-        count += covers < needed;
+        short_count += short_of_cover;
     }
+
+    if (targets_short) {
+        *targets_short = short_count;
+    }
+
+    if (targets) {
+        *targets = static_cast<int32_t>(wanted.size());
+    }
+
+    std::vector<StrikeCell> result;
+
+    for (const auto& [key, entry] : weak) {
+        result.push_back(entry);
+    }
+
+    return result;
+}
+
+int32_t JevAi::CountUncoveredAirTargets(bool eco_spheres_only) const {
+    // buildings worth protecting, and builders at work in the base, that a plane can strike from a cell with fewer
+    // turrets in reach than they need (bundle 49: the cells, not the building; before, one turret within 4 cells)
+    const int32_t cover = GetAirCoverDistance();
+    const std::vector<Point> turrets = GetAntiAirTurretSites();
+    int32_t count = 0;
+
+    GetWeakStrikeCells(&count, nullptr, eco_spheres_only);
 
     // a cell planes struck on the last 30 turns with no turret over it (bundle 39, Fable's advice)
     if (!eco_spheres_only) {
         for (const auto& [struck, turn] : m_air_strikes) {
             if (GameManager_TurnCounter - turn <= 30 &&
                 std::none_of(turrets.begin(), turrets.end(),
-                             [&struck, cover](Point turret) { return JevAi_GetDistance(turret, struck) <= cover; })) {
+                             [&struck, cover](Point turret) { return JevAi_InReach(turret, struck, cover); })) {
                 ++count;
 
                 break;
@@ -1723,7 +1838,7 @@ std::vector<Point> JevAi::GetUncoveredRemoteMines() const {
         }
 
         if (gap > 6 && std::none_of(turrets.begin(), turrets.end(), [mine, cover](Point turret) {
-                return JevAi_GetDistance(turret, mine) <= cover;
+                return JevAi_InReach(turret, mine, cover);
             })) {
             result.push_back(mine);
         }
@@ -1753,7 +1868,7 @@ std::vector<Point> JevAi::FindRemoteMineAirSites(UnitInfo* builder) const {
                 const Point cell(x, y);
                 const int32_t distance = JevAi_GetDistance(cell, mine);
 
-                if (distance < 2 || distance > cover || !JevAi_IsInsideMap(cell) ||
+                if (distance < 2 || !JevAi_InReach(cell, mine, cover) || !JevAi_IsInsideMap(cell) ||
                     !JevAi_IsSiteFree(m_team, ANTIAIR, cell, builder) || !LeavesExits(ANTIAIR, cell) ||
                     InKnownBuildingReach(cell, Point(-1, -1))) {
                     continue;
@@ -1796,8 +1911,9 @@ bool JevAi::IsAirDefenseWanted() const {
         return true;
     }
     if (m_enemy_air_seen) {
-        // up to 2 more for each line out to a far mine (the user, 2026-11-15: a chain of air defense along it)
-        const int32_t far_lines = static_cast<int32_t>(GetExposedLinks().size() + 6) / 7;
+        // finished lines to far mines get no turrets of their own (the user, 2026-11-18: we can't afford a compact
+        // base; Engineers rebuild a cut line); 4 more once upgraded planes need two turrets over every strike cell
+        const int32_t layered = GetAirLayersNeeded() >= 2 ? 4 : 0;
 
         // 4 more once planes struck 15 times on the last 30 turns (bundle 44, Fable's review: 63% of plane damage from
         // cells no Anti Aircraft reaches, lost bases had about 4 at turn 140, the classic AI ends with about 19)
@@ -1805,7 +1921,7 @@ bool JevAi::IsAirDefenseWanted() const {
             m_air_strikes.begin(), m_air_strikes.end(),
             [](const auto& strike) { return GameManager_TurnCounter - strike.second <= 30; }));
 
-        return CountAntiAirTurrets() < JevAi_MaxAntiAirTurrets + std::min(4, far_lines) + (strikes >= 15 ? 4 : 0) &&
+        return CountAntiAirTurrets() < JevAi_MaxAntiAirTurrets + layered + (strikes >= 15 ? 4 : 0) &&
                CountUncoveredAirTargets() > 0;
     }
 
@@ -1970,10 +2086,13 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
     const std::vector<Point> launchers = is_launcher ? GetOwnBuildingSites(ANTIMSSL) : std::vector<Point>();
     // air defense spread out: each one covers buildings no other one covers (j14-long200 world 0: three Anti Aircraft
     // turrets in one 2 by 2 block, the planes struck around them)
-    const int32_t minimum_spacing = is_wall ? 2 : (is_air ? 6 : 3);
+    // once upgraded planes need two turrets over every strike cell, the second layer stands closer (bundle 49)
+    const bool layered = is_air && m_enemy_air_seen && GetAirLayersNeeded() >= 2;
+    const int32_t minimum_spacing = is_wall ? 2 : (is_air ? (layered ? 3 : 6) : 3);
     const int32_t air_cover = is_air ? GetAirCoverDistance() : 0;
     const std::vector<Point> air_turrets = is_air ? GetAntiAirTurretSites() : std::vector<Point>();
-    const std::vector<Point> exposed_links = (is_air && m_enemy_air_seen) ? GetExposedLinks() : std::vector<Point>();
+    // the cells planes strike from that lack turrets: the ring closes where the most of them are (bundle 49)
+    const std::vector<StrikeCell> weak_cells = is_air ? GetWeakStrikeCells() : std::vector<StrikeCell>();
     const int32_t range =
         UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], unit_type)->GetAttribute(ATTRIB_RANGE);
     const Point position(builder->grid_x, builder->grid_y);
@@ -2085,23 +2204,6 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
                 const int32_t weight = JevAi_GetProtectionWeight((*it).GetUnitType());
 
                 if (is_air) {
-                    // only the buildings fewer air defenses cover than they need: two over an Eco-sphere, one over a
-                    // connector out in the field
-                    const int32_t needed =
-                        ((*it).GetUnitType() == CNCT_4W &&
-                         std::find(exposed_links.begin(), exposed_links.end(), at) != exposed_links.end())
-                            ? 1
-                            : GetAirCoversNeeded((*it).GetUnitType());
-
-                    if (needed > 0 && distance <= air_cover &&
-                        std::count_if(air_turrets.begin(), air_turrets.end(), [at, air_cover](Point turret) {
-                            return JevAi_GetDistance(turret, at) <= air_cover;
-                        }) < needed) {
-                        // a field connector needs cover with no protection weight of its own (it counted nothing:
-                        // Anti Aircraft sites were never drawn to the lines to far mines)
-                        air_need_score += std::max(weight, 1) * 5;
-                    }
-
                     // inside the base, among the buildings and where the Gun Turrets reach: Jev's air defense
                     // cannot shoot at ground units (j15-b14-long200: 48 of 58 hits on it came from Rocket
                     // Launchers, Missile Crawlers, Tanks and Scouts)
@@ -2135,11 +2237,25 @@ std::vector<Point> JevAi::FindDefenseSites(UnitInfo* builder, ResourceID unit_ty
             }
 
             if (is_air) {
+                // the weak strike cells it reaches, weighted by what a plane strikes from them: an Eco-sphere's 49
+                // cells count about as much as the 5 per building of before did against the builder's walk
+                const int32_t turret_range =
+                    UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], ANTIAIR)->GetAttribute(ATTRIB_RANGE);
+                int64_t cell_score = 0;
+
+                for (const StrikeCell& weak : weak_cells) {
+                    if (JevAi_InReach(site, weak.cell, turret_range)) {
+                        cell_score += weak.weight;
+                    }
+                }
+
+                air_need_score += cell_score / 3;
+
                 // the cells planes struck on the last 30 turns that no turret covers yet
                 for (const auto& [struck, turn] : m_air_strikes) {
-                    if (GameManager_TurnCounter - turn <= 30 && JevAi_GetDistance(site, struck) <= air_cover &&
+                    if (GameManager_TurnCounter - turn <= 30 && JevAi_InReach(site, struck, air_cover) &&
                         std::none_of(air_turrets.begin(), air_turrets.end(), [&struck, air_cover](Point turret) {
-                            return JevAi_GetDistance(turret, struck) <= air_cover;
+                            return JevAi_InReach(turret, struck, air_cover);
                         })) {
                         air_need_score += 15;
                     }
@@ -2624,6 +2740,12 @@ bool JevAi::FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) 
     const Point position(builder->grid_x, builder->grid_y);
     int64_t best_score = INT64_MIN;
     Point candidate;
+    // a building planes go for stands where the turrets already reach once planes are seen; mines stand where the
+    // raw is (bundle 49; the user, 2026-11-18: we can't afford a compact base, it would mean no mine expansions)
+    const bool air_covered_site = m_enemy_air_seen && unit_type != MININGST && JevAi_GetProtectionWeight(unit_type) > 0;
+    const std::vector<Point> air_turrets = air_covered_site ? GetAntiAirTurretSites() : std::vector<Point>();
+    const int32_t air_cover = air_covered_site ? GetAirCoverDistance() : 0;
+    const int32_t air_layers = air_covered_site ? GetAirLayersNeeded() : 0;
 
     for (candidate.x = position.x - JevAi_SiteSearchRadius; candidate.x <= position.x + JevAi_SiteSearchRadius;
          ++candidate.x) {
@@ -2670,6 +2792,15 @@ bool JevAi::FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) 
             // lane, before sites that stay apart from it
             if (CrossesLane(unit_type, candidate)) {
                 score -= 60;
+            }
+
+            if (air_covered_site) {
+                const int32_t covers = static_cast<int32_t>(
+                    std::count_if(air_turrets.begin(), air_turrets.end(), [candidate, air_cover](Point turret) {
+                        return JevAi_InReach(turret, candidate, air_cover);
+                    }));
+
+                score += 12 * std::min(covers, air_layers);
             }
 
             // not on a surveyed deposit a mine should have (bundle 14: mines are the base's only income)
@@ -7435,6 +7566,11 @@ void JevAi::UnitAttacked(UnitInfo* target, UnitInfo* attacker) {
     }
 
     if (attacker->flags & MOBILE_AIR_UNIT) {
+        if (attacker->GetUnitType() == BOMBER) {
+            m_enemy_plane_hits = std::max(m_enemy_plane_hits, attacker->GetBaseValues()->GetAttribute(ATTRIB_HITS));
+            m_enemy_plane_armor = std::max(m_enemy_plane_armor, attacker->GetBaseValues()->GetAttribute(ATTRIB_ARMOR));
+        }
+
         if (target->team == m_team) {
             m_air_attacks.push_back(
                 {Point(target->grid_x, target->grid_y), GameManager_TurnCounter, attacker->GetUnitType()});
@@ -9814,6 +9950,8 @@ void JevAi::BeginTurn() {
         m_air_attacks.clear();
         m_air_strikes.clear();
         m_enemy_tank_armor = 0;
+        m_enemy_plane_hits = 0;
+        m_enemy_plane_armor = 0;
         m_raw_history.clear();
         m_surplus_places = 0;
         m_raw_surplus = false;
@@ -10193,6 +10331,18 @@ void JevAi::BeginTurn() {
                 GetTeamName(), GetAirCoverDistance(), CountAntiAirTurrets(), CountFreeEngineers(nullptr),
                 CountUncoveredAirTargets(), IsEarlyAirDefense() ? ", early air defense due" : "");
         LogSpotting();
+    }
+
+    if (m_enemy_air_seen && GameManager_TurnCounter % 10 == 0) {
+        // the air ring (bundle 49): how far the weakest strike cells are from what an enemy plane can take
+        int32_t short_targets = 0;
+        int32_t targets = 0;
+        const std::vector<StrikeCell> weak = GetWeakStrikeCells(&short_targets, &targets);
+
+        SDL_Log("Jev %s: air ring: plane hits %d armor %d, a turret does %d a turn, %d turrets over each strike cell "
+                "wanted; %d of %d targets short, %d weak strike cells.",
+                GetTeamName(), m_enemy_plane_hits, m_enemy_plane_armor, GetTurretAirDamage(), GetAirLayersNeeded(),
+                short_targets, targets, static_cast<int32_t>(weak.size()));
     }
 }
 
@@ -11176,7 +11326,7 @@ bool JevAi::CheckEndTurn() {
                     const std::vector<Point> remote = GetUncoveredRemoteMines();
                     const Point at = turret->destination;
                     const bool for_mine = std::any_of(remote.begin(), remote.end(), [at, this](Point mine) {
-                        return JevAi_GetDistance(at, mine) <= GetAirCoverDistance();
+                        return JevAi_InReach(at, mine, GetAirCoverDistance());
                     });
 
                     ApplyScripted(*turret, for_mine            ? "a remote mine needs its Anti Aircraft"
