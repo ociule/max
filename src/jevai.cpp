@@ -1403,7 +1403,7 @@ int32_t JevAi::GetMineLinkLength(Point site) const {
     // bundle 59: 14 connectors (28 raw materials) for 6 to 9 raw, was 10: fm58-200 w0 s42 had a surveyed raw 8 site
     // [44,19] on turn 60 and started the mine on turn 94, when the buildings reached out far enough; one mine of 8 raw
     // a turn doubled the income of the base, and the connectors repay in 4 turns
-    return raw >= 10 ? 18 : raw >= 6 ? 14 : 6;
+    return raw >= 12 ? 28 : raw >= 10 ? 18 : raw >= 6 ? 14 : 6;
 }
 
 bool JevAi::IsRichestConstructor(const UnitInfo* builder) const {
@@ -1421,7 +1421,10 @@ bool JevAi::IsRichestConstructor(const UnitInfo* builder) const {
 
 std::vector<Point> JevAi::FindMineSites(UnitInfo* builder, bool fuel_first) const {
     // the richest surveyed sites around the base that join it: a mine away from the base has no power
-    constexpr int32_t search_radius = 24;
+    // bundle 60: 32, was 24. At normal raw the deposits lie about 23 cells apart and one or none was within 24 of the
+    // base middle (fm64x3norm-200 against fm60x3-200: mines at turn 120 2.8 against 4.9, powered raw 25 against 46, 11 of 18
+    // games eliminated against 5; w3 s103 listed one site within 24, never surveyed); connectors repay a far raw 12+ site in under 10 turns
+    constexpr int32_t search_radius = 32;
     constexpr int32_t maximum_sites = 3;
     constexpr int32_t minimum_spacing = 3;
     Point base;
