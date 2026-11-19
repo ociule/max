@@ -5018,7 +5018,10 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
         return option;
     };
 
-    if (!fuel_fix && first_eco_started) {
+    // bundle 61: the income fix (more mines while the income is under the target) waited for the first Eco-sphere, which
+    // comes on turn 126-146 at normal raw (40 at rich raw): fm65x3norm-200 had 2.8 to 3.3 mines at turn 120. From turn 30
+    // on it runs without it.
+    if (!fuel_fix && (first_eco_started || GameManager_TurnCounter >= 30)) {
         Cargo mining;
         Cargo mining_capacity;
 
@@ -5027,20 +5030,24 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
         }
 
         const int32_t income_target = std::max(20, 12 * factories + 8);
-        const bool mine_on_its_way =
-            std::any_of(m_sites.begin(), m_sites.end(), [](const Site& pending) { return pending.unit_type == MININGST; }) ||
-            std::any_of(m_links.begin(), m_links.end(), [](const Link& link) { return link.unit_type == MININGST; }) ||
-            std::count(m_turn_ordered.begin(), m_turn_ordered.end(), MININGST) > 0 || [this]() {
-                for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
-                     it != it_end; ++it) {
-                    if ((*it).team == m_team && (*it).hits > 0 && (*it).GetOrder() == ORDER_BUILD &&
-                        (*it).GetBuildList().GetCount() > 0 && (*it).GetConstructedUnitType() == MININGST) {
-                        return true;
-                    }
-                }
+        // bundle 61: two mines at once when two Constructors stand (one Constructor lays one mine and its connectors
+        // for 12 to 40 turns; the 2.8 to 3.3 mines of fm65x3norm-200 came one after the other)
+        int32_t mines_on_the_way = static_cast<int32_t>(
+            std::count_if(m_sites.begin(), m_sites.end(), [](const Site& pending) { return pending.unit_type == MININGST; }));
 
-                return false;
-            }();
+        mines_on_the_way += static_cast<int32_t>(
+            std::count_if(m_links.begin(), m_links.end(), [](const Link& link) { return link.unit_type == MININGST; }));
+        mines_on_the_way += static_cast<int32_t>(std::count(m_turn_ordered.begin(), m_turn_ordered.end(), MININGST));
+
+        for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+             it != it_end; ++it) {
+            if ((*it).team == m_team && (*it).hits > 0 && (*it).GetOrder() == ORDER_BUILD &&
+                (*it).GetBuildList().GetCount() > 0 && (*it).GetConstructedUnitType() == MININGST) {
+                ++mines_on_the_way;
+            }
+        }
+
+        const bool mine_on_its_way = mines_on_the_way >= (CountOwnUnits(CONSTRCT) >= 2 ? 2 : 1);
         Option* income_fix = nullptr;
 
         if (mining.raw < income_target && !mine_on_its_way) {
