@@ -1400,7 +1400,10 @@ int32_t JevAi::GetMineLinkLength(Point site) const {
 
     Survey_GetTotalResourcesInArea(site.x, site.y, 1, &raw, &gold, &fuel, false, m_team);
 
-    return raw >= 10 ? 18 : raw >= 6 ? 10 : 6;
+    // bundle 59: 14 connectors (28 raw materials) for 6 to 9 raw, was 10: fm58-200 w0 s42 had a surveyed raw 8 site
+    // [44,19] on turn 60 and started the mine on turn 94, when the buildings reached out far enough; one mine of 8 raw
+    // a turn doubled the income of the base, and the connectors repay in 4 turns
+    return raw >= 10 ? 18 : raw >= 6 ? 14 : 6;
 }
 
 bool JevAi::IsRichestConstructor(const UnitInfo* builder) const {
