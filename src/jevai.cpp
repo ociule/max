@@ -2090,7 +2090,21 @@ int32_t JevAi::GetLongRangeDefenseTarget() const {
     Cargo mining;
     Cargo mining_capacity;
 
-    if (!m_enemy_seen || CountOwnUnits(LANDPLT) == 0) {
+    // the first Launcher may start before the Heavy Vehicle Plant stands when an armed enemy land unit was in sight
+    // near the base on the last 6 turns (kill67 w3 s203: Launcher ordered turn 20, standing turn 28, a Tank killed
+    // the Constructor at turn 25, 3 cells from where the Launcher's range 12 would have reached)
+    bool raider_seen = false;
+    Point base_center;
+    int32_t base_extent;
+
+    if (CountOwnUnits(LANDPLT) == 0 && GetBaseCenter(base_center, base_extent)) {
+        raider_seen = std::any_of(m_sightings.begin(), m_sightings.end(), [&](const Sighting& sighting) {
+            return !sighting.building && sighting.range > 0 && GameManager_TurnCounter - sighting.turn <= 6 &&
+                   JevAi_GetDistance(sighting.at, base_center) <= base_extent + 20;
+        });
+    }
+
+    if (!m_enemy_seen || (CountOwnUnits(LANDPLT) == 0 && !raider_seen)) {
         return 0;
     }
 
@@ -11689,6 +11703,79 @@ bool JevAi::CheckEndTurn() {
 
             m_question = is_construction ? "construction" : "military";
             ++m_unit_picks;
+
+            // an idle builder in reach of an armed enemy land unit in sight steps out of reach, without a question
+            // (kill67 w3 s203: the Constructor that finished a Habitat stood at [71,51] and a Tank that came into
+            // range killed it, 5 cells from the Gun Turret that could not reach)
+            if (is_construction) {
+                const Point here(m_unit->grid_x, m_unit->grid_y);
+                bool in_reach = false;
+
+                for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End();
+                     it != it_end && !in_reach; ++it) {
+                    const int32_t reach = (*it).GetBaseValues()->GetAttribute(ATTRIB_RANGE) + 3;
+
+                    in_reach = (*it).team != m_team && (*it).team != PLAYER_TEAM_ALIEN && (*it).hits > 0 &&
+                               (*it).IsVisibleToTeam(m_team) &&
+                               (*it).GetBaseValues()->GetAttribute(ATTRIB_ATTACK) > 0 &&
+                               Access_IsValidAttackTargetType((*it).GetUnitType(), m_unit->GetUnitType()) &&
+                               Access_GetSquaredDistance(it->Get(), here) <= reach * reach;
+                }
+
+                if (in_reach && m_unit->speed > 0) {
+                    int32_t nearest_here = -1;
+                    Point center;
+                    int32_t extent;
+                    const bool has_center = GetBaseCenter(center, extent);
+
+                    GetDanger(&*m_unit, here, &nearest_here);
+
+                    ComputeReach(&*m_unit);
+
+                    Point best_cell = here;
+                    int64_t best_score = INT64_MIN;
+                    const int32_t speed = m_unit->speed;
+
+                    for (int32_t direction = 0; direction < 8; ++direction) {
+                        const bool diagonal = DIRECTION_OFFSETS[direction].x != 0 && DIRECTION_OFFSETS[direction].y != 0;
+                        const int32_t full = diagonal ? std::max(1, speed * 2 / 3) : speed;
+
+                        for (const int32_t steps : {std::max(1, full / 2), full}) {
+                            const Point cell(here.x + DIRECTION_OFFSETS[direction].x * steps,
+                                             here.y + DIRECTION_OFFSETS[direction].y * steps);
+                            int32_t nearest_there = -1;
+
+                            if (!JevAi_IsInsideMap(cell) ||
+                                !Access_IsAccessible(m_unit->GetUnitType(), m_team, cell.x, cell.y,
+                                                     AccessModifier_SameClassBlocks) ||
+                                IsFactoryExit(cell) || GetReachCost(cell) < 0 || GetReachCost(cell) > speed ||
+                                GetDanger(&*m_unit, cell, &nearest_there) > 0 || nearest_there <= nearest_here) {
+                                continue;
+                            }
+
+                            const int64_t score = static_cast<int64_t>(nearest_there) * 10 -
+                                                  (has_center ? JevAi_GetDistance(cell, center) : 0);
+
+                            if (score > best_score) {
+                                best_score = score;
+                                best_cell = cell;
+                            }
+                        }
+                    }
+
+                    if (best_cell != here) {
+                        m_options.push_back({"retreat", Action::MOVE, best_cell, INVALID_ID, nullptr,
+                                             "step out of the reach of an armed enemy", 0,
+                                             {{"action", "move"}, {"danger", 0}}});
+
+                        const Option chosen = m_options.back();
+
+                        ApplyScripted(chosen, "the builder leaves the reach of an armed enemy");
+
+                        return true;
+                    }
+                }
+            }
 
             // counter-battery without a question: a long range unit with an outranging enemy in range fires at it, the
             // one nearest to destruction first

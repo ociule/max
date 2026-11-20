@@ -30,6 +30,15 @@ findings in DEFENSE-LOOP-PLAN.md (local). Kept commits on `ai_controller`, not p
   Paid milestone check (paid64-200, real Jev, Mac native, rich raw, Expert, 18 games, about $0.35): first/second/
   eliminated 4/2/12. Mock was kinder (4.5/5/8.5 per 18 at normal raw); real Jev does not beat Expert yet.
 
+- bundle 71 (2026-11-20): the first Missile Launcher may start before a Heavy Vehicle Plant stands once an armed enemy
+  land unit was sighted near the base on the last 6 turns; an idle Constructor or Engineer in reach (range + 3) of a
+  visible armed enemy land unit steps to the neighbouring cell farthest from it ("the builder leaves the reach of an
+  armed enemy"). Also the loss log: each lost unit logs the turn and the enemies in reach (6ca4886, log only). 36 games
+  normal raw, Expert: first/second/eliminated 15/5/16 (per 18: 7.5/2.5/8; same-settings baseline c67norm-200, bundle 64,
+  18 games: 5/5/8); Constructor/Engineer/Surveyor lost by turn 100 per 18: 13/20/27.5 against 19/33/41; powered raw at
+  turn 60 15.3 and 15.4 against 18.2 (open: the retreat may cost building time), at 120 34.5 against 35.6. Dropped on the
+  way: bundle 70 (build sites skipped near visible armed enemy land units: no fewer early builder losses, ranks 5/2/11).
+
 Dropped (not committed): 58 (Power Station when power is short: no effect), the third Surveyor, 62 (builders flee:
 about -18% raw at turn 100), 62b (builders guarded until turn 45: world 3 games survive 50 to 90 turns longer but still
 end eliminated; 36 games 12/5/19 against 61's 4/6/8, raw -8%, inconclusive). The early rush on world 3 (classic Tanks
