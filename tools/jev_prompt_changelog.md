@@ -3,6 +3,32 @@
 One entry per prompt change tried with `tools/jev_suite.py` or a game batch: what changed, the scores before and
 after, kept or reverted. Newest first. The suite's margin varies by about ±0.03 between runs of the same prompt.
 
+## 2026-11-19: bundles 50 to 62b (mock-only night, Expert opponent, forge)
+
+No paid games (the user's rule: no Jev credits without asking; a paid milestone check of bundles 60 and 61 would cost
+about $0.24 per 18 games). All numbers are mock games on forge (9 world:seed pairs x2 repeats, 200 turns), Expert
+(opponent 3) unless said; Expert and God arms and normal and rich raw arms are never pooled. Full tables, seat tests and
+findings in DEFENSE-LOOP-PLAN.md (local). Kept commits on `ai_controller`, not pushed:
+
+- 10fd866 bundles 50 to 55: faster expansions, far mine escort, spend the pile, launchers where the danger is (details in
+  DEFENSE-LOOP-PLAN.md); also native Linux/macOS slots in `tools/jev_match.py` and `src/resource_manager.cpp`.
+- bea821b bundle 56: commander spin fix. A scripted answer set no `m_question`, a stale `command` turned it into a
+  commander order and the commander spun (230,000 log lines in one game). Now `m_question` is `construction` or
+  `military` before `Apply`. Bundle 57: air cover counts a Missile Launcher as 3 against planes
+  (`JevAi_GetAirProtectionWeight`). God, rich raw: worth at turn 140 0.82 (56), 0.84 (57).
+- 2c31c2a bundle 59: `GetMineLinkLength` 14 cells for 6-9 raw sites (was 10).
+- ca57210 bundle 60: 28 cells for 12+ raw sites, mine search radius 24 -> 32. Normal raw, Expert: powered raw at
+  turn 120 24.8 -> 28.4, mines 2.8 -> 3.2; first/second/eliminated 7/0/11 (59, 18 games) -> 11/3/22 (60, 36 games).
+- d8a9048 bundle 61: the income fix from turn 30 instead of after the first Eco-sphere, two mines on the way with two
+  Constructors. Normal raw: powered raw at 120 -> 34.1 (+37% on 59), mines 3.9, ranks 4/6/8 (18 games). Rich raw: level
+  (45.1 against 46.3).
+
+Dropped (not committed): 58 (Power Station when power is short: no effect), the third Surveyor, 62 (builders flee:
+about -18% raw at turn 100), 62b (builders guarded until turn 45: world 3 games survive 50 to 90 turns longer but still
+end eliminated; 36 games 12/5/19 against 61's 4/6/8, raw -8%, inconclusive). The early rush on world 3 (classic Tanks
+on turns 15 to 20) is unsolved. Seat tests: classic as green is eliminated too on w3 s103 and w9 s109 (bad green
+starts); Jev as red is eliminated in 5 of 18, classic as red in 0.
+
 ## 2026-11-18: bundle 49, the air ring
 
 Paid: je49 $0.235. Kept as the working baseline: bundle 49 (the classic AI's planes strike from the cell of least
