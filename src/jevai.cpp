@@ -12078,8 +12078,30 @@ void JevAi::RemoveUnit(UnitInfo* unit) {
             }
         }
 
-        SDL_Log("Jev %s: lost %s at %s.", GetTeamName(), JevAi_GetUnitName(unit).c_str(),
-                JevAi_FormatPoint(Point(unit->grid_x, unit->grid_y)).c_str());
+        // who could have shot it: visible enemy armed units that reach this unit type from where they stand now
+        std::string suspects;
+        {
+            const Point at(unit->grid_x, unit->grid_y);
+
+            for (auto* list : {&UnitsManager_MobileLandSeaUnits, &UnitsManager_MobileAirUnits,
+                               &UnitsManager_StationaryUnits}) {
+                for (auto it = list->Begin(), it_end = list->End(); it != it_end; ++it) {
+                    const int32_t range = (*it).GetBaseValues()->GetAttribute(ATTRIB_RANGE) + 2;
+
+                    if ((*it).team != m_team && (*it).team != PLAYER_TEAM_ALIEN && (*it).hits > 0 &&
+                        (*it).IsVisibleToTeam(m_team) && (*it).GetBaseValues()->GetAttribute(ATTRIB_ATTACK) > 0 &&
+                        Access_IsValidAttackTargetType((*it).GetUnitType(), unit->GetUnitType()) &&
+                        Access_GetSquaredDistance(it->Get(), at) <= range * range) {
+                        suspects += (suspects.empty() ? "" : ", ") + JevAi_GetUnitName(it->Get()) + " at " +
+                                    JevAi_FormatPoint(Point((*it).grid_x, (*it).grid_y));
+                    }
+                }
+            }
+        }
+
+        SDL_Log("Jev %s: lost %s at %s on turn %d; enemies in reach: %s.", GetTeamName(),
+                JevAi_GetUnitName(unit).c_str(), JevAi_FormatPoint(Point(unit->grid_x, unit->grid_y)).c_str(),
+                static_cast<int>(GameManager_TurnCounter), suspects.empty() ? "none seen" : suspects.c_str());
     }
 
     if (m_unit == unit) {
