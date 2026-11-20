@@ -2097,7 +2097,19 @@ int32_t JevAi::GetLongRangeDefenseTarget() const {
     Point base_center;
     int32_t base_extent;
 
-    if (CountOwnUnits(LANDPLT) == 0 && GetBaseCenter(base_center, base_extent)) {
+    // and only while the base runs: spare power and 30 raw materials stored (b71norm-200 w3 s203: a Launcher and an Anti
+    // Aircraft on turns 9 to 20 took the raw of a base with one Power Generator, the mine stayed Power Off at power -1,
+    // raw 0 from turn 30 to the end, eliminated on turn 108)
+    Complex* early_base = GetEconomyComplex();
+    Cargo early_stock;
+    Cargo early_capacity;
+
+    if (early_base) {
+        early_base->GetCargoInfo(early_stock, early_capacity);
+    }
+
+    if (CountOwnUnits(LANDPLT) == 0 && early_base && early_base->power >= 1 && early_stock.raw >= 30 &&
+        GetBaseCenter(base_center, base_extent)) {
         raider_seen = std::any_of(m_sightings.begin(), m_sightings.end(), [&](const Sighting& sighting) {
             return !sighting.building && sighting.range > 0 && GameManager_TurnCounter - sighting.turn <= 6 &&
                    JevAi_GetDistance(sighting.at, base_center) <= base_extent + 20;
