@@ -23,6 +23,11 @@ findings in DEFENSE-LOOP-PLAN.md (local). Kept commits on `ai_controller`, not p
   Constructors. Normal raw: powered raw at 120 -> 34.1 (+37% on 59), mines 3.9, ranks 4/6/8 (18 games). Rich raw: level
   (45.1 against 46.3).
 
+- bundle 64 (2026-11-20): no extra factory the power cannot run, a Power Station scripted when factories lack power and
+  40+ raw is stored. 36 games normal raw, Expert: first/second/eliminated 9/10/17 (61, 18 games: 4/6/8), powered raw at
+  turn 120 36.0 against 34.1, worth at 140 0.59 against 0.53, alive 19 of 36 against 10 of 18. Dropped on the way:
+  bundle 63 (early rush response: 5/2/11, world 3 still eliminated).
+
 Dropped (not committed): 58 (Power Station when power is short: no effect), the third Surveyor, 62 (builders flee:
 about -18% raw at turn 100), 62b (builders guarded until turn 45: world 3 games survive 50 to 90 turns longer but still
 end eliminated; 36 games 12/5/19 against 61's 4/6/8, raw -8%, inconclusive). The early rush on world 3 (classic Tanks

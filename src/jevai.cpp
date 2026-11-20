@@ -4315,7 +4315,10 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
         ((m_raw_surplus && ((m_surplus_places >= 4 && m_surplus_turns >= 3) || counts.raw_stock >= 100) &&
           FactoriesBusy()) ||
          income_factory_due) &&
-        outlook.now.limit != "fuel";
+        outlook.now.limit != "fuel" &&
+        // bundle 64: not a factory the power cannot run (fm74x3norm-200 w3 s7: 4 Heavy Vehicle Plants and a Light
+        // Vehicle Plant halted for power from turn 70 to 120 with 250 raw materials stored)
+        power_generated - power_needed >= Cargo_GetPowerConsumptionRate(LANDPLT);
     // power for the next factory due
     const int32_t factory_power_planned = heavy_plant_wanted  ? Cargo_GetPowerConsumptionRate(LANDPLT)
                                           : light_plant_due   ? Cargo_GetPowerConsumptionRate(LIGHTPLT)
@@ -5002,6 +5005,19 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
         fuel_fix->script = "the base needs fuel";
     }
 
+    // bundle 64: factories halted for want of power while raw materials are stored: the fuel mined runs a Power Station
+    // (6 power for 6 fuel, twice a generator's power per fuel); fm74x3norm-200 w3 s7: power 6 for a need of 10 to 12
+    // from turn 70 to 120, a Power Station only by a mock's random pick, 250 raw materials unused
+    if (!fuel_fix && factories > 0 && counts.raw_stock >= 40 && power_needed > power_generated) {
+        for (Option& option : m_options) {
+            if (option.action == Action::BUILD && option.unit_type == POWERSTN && option.script.empty()) {
+                option.script = "the factories lack power";
+
+                break;
+            }
+        }
+    }
+
     // a low raw materials income: the richest mine, without a question, once the first Eco-sphere is started (the first
     // points come first, j12-bundle12) and while no other mine is on its way (j14-long200: one mine on 8 raw for 85 to
     // 100 turns while the classic AI had 4 to 6; its economy outgrew Jev's from turn 50 and wiped Jev out)
@@ -5193,6 +5209,7 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
 
         const bool essential_script = std::any_of(m_options.begin(), m_options.end(), [](const Option& option) {
             return option.script == "the base needs power" || option.script == "the base needs fuel" ||
+                   option.script == "the factories lack power" ||
                    option.script == "the base needs a Heavy Vehicle Plant" ||
                    option.script == "the base needs a Light Vehicle Plant" ||
                    option.script == "the income runs more factories" ||
