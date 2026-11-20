@@ -38,6 +38,12 @@ findings in DEFENSE-LOOP-PLAN.md (local). Kept commits on `ai_controller`, not p
   18 games: 5/5/8); Constructor/Engineer/Surveyor lost by turn 100 per 18: 13/20/27.5 against 19/33/41; powered raw at
   turn 60 15.3 and 15.4 against 18.2 (open: the retreat may cost building time), at 120 34.5 against 35.6. Dropped on the
   way: bundle 70 (build sites skipped near visible armed enemy land units: no fewer early builder losses, ranks 5/2/11).
+- bundle 72 (2026-11-20): the early Launcher (before a Heavy Vehicle Plant stands) also needs spare base power and 30 raw
+  stored. Bundle 71's turn-60 raw dip was one map: w3 s203, a Launcher and an Anti Aircraft on turns 9-20 starved a
+  base with one Power Generator (mine Power Off, raw 0 from turn 30, eliminated turn 108). 36 games normal raw, Expert:
+  first/second/eliminated 12/7/17 (per 18: 6/3.5/8.5; bundle 64: 4.5/5/8.5, c67norm-200 5/5/8), powered raw 17.7/24.8/
+  31.6/34.2 at 60/80/100/120 (c67: 18.2/25.8/34.5/35.6), worth at 140 0.58 (0.61). Level with bundle 64 on ranks within
+  the noise; builder losses are back at the bundle 64 level (71's drop was partly w3 s203 dying early).
 
 Dropped (not committed): 58 (Power Station when power is short: no effect), the third Surveyor, 62 (builders flee:
 about -18% raw at turn 100), 62b (builders guarded until turn 45: world 3 games survive 50 to 90 turns longer but still
