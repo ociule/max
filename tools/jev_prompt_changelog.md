@@ -27,6 +27,8 @@ findings in DEFENSE-LOOP-PLAN.md (local). Kept commits on `ai_controller`, not p
   40+ raw is stored. 36 games normal raw, Expert: first/second/eliminated 9/10/17 (61, 18 games: 4/6/8), powered raw at
   turn 120 36.0 against 34.1, worth at 140 0.59 against 0.53, alive 19 of 36 against 10 of 18. Dropped on the way:
   bundle 63 (early rush response: 5/2/11, world 3 still eliminated).
+  Paid milestone check (paid64-200, real Jev, Mac native, rich raw, Expert, 18 games, about $0.35): first/second/
+  eliminated 4/2/12. Mock was kinder (4.5/5/8.5 per 18 at normal raw); real Jev does not beat Expert yet.
 
 Dropped (not committed): 58 (Power Station when power is short: no effect), the third Surveyor, 62 (builders flee:
 about -18% raw at turn 100), 62b (builders guarded until turn 45: world 3 games survive 50 to 90 turns longer but still
