@@ -981,3 +981,6 @@ Suite before: 12/15 acceptable, 0 forbidden, margin +0.28. The Light Vehicle Pla
   games without w3 s103: 17 first / 3 second / 12 eliminated against bundle 72's 12 / 7 / 13. Bundles 73 (charge
   counts the squad around its target) and 74 (mine sites nearer the enemy than the base lose points) did nothing and
   were dropped.
+- Bundles 76 (the income fix takes 5-7 raw mine sites from turn 40) and 77 (the army-first threshold raised from 4 to 6
+  combat units) were tried on 2026-11-24 and dropped: pooled 32 games 14/6/12 and 14/8/10 against bundle 75's 17/3/12
+  (first / second / eliminated), inside the noise.
