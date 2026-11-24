@@ -5651,7 +5651,11 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
             } else if (constructors == 1) {
                 script = "the team has only one Constructor";
 
-            } else if (constructors == 2 && m_mine_constructor != 0 && materials.raw >= 30) {
+            } else if (constructors == 2 && m_mine_constructor != 0 && materials.raw >= 30 &&
+                       !(!m_enemy_army.empty() && combat < 4)) {
+                // bundle 75: not while enemy combat units were seen in the last 15 turns and the army is under 4
+                // (b72norm-200 world 3 seed 203: three Constructors on turns 40-60 against 3 combat units, 6 units
+                // to the enemy's 25 at turn 80)
                 // the mine Constructor builds only mines: two more for the plants, the Eco-spheres and the power
                 // (Fable's advice, 2026-11-16: bundle 22's plants were ordered, not standing, for want of builders)
                 script = "the mine Constructor leaves one builder for the rest";
