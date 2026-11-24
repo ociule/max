@@ -973,3 +973,11 @@ Suite before: 12/15 acceptable, 0 forbidden, margin +0.28. The Light Vehicle Pla
 - Found: without the base part of the state Jev picks an Engineer (0.33); with power_left 1, nothing drops to 0.35.
   An idle factory may indeed have no power to start, so the honest fix is a fact on the production question saying
   whether the factory can run and what producing switches off. Controller work, next.
+
+## 2026-11-24: bundle 75 (controller only, no prompt change)
+
+- The factory's scripted third Constructor ("the mine Constructor leaves one builder for the rest") waits while enemy
+  combat units were seen in the last 15 turns and the team has fewer than 4 combat units. Mock, normal raw, Expert, 32
+  games without w3 s103: 17 first / 3 second / 12 eliminated against bundle 72's 12 / 7 / 13. Bundles 73 (charge
+  counts the squad around its target) and 74 (mine sites nearer the enemy than the base lose points) did nothing and
+  were dropped.
