@@ -8,7 +8,7 @@ import re, sys
 from pathlib import Path
 
 RUNS = Path(__file__).resolve().parent.parent / 'runs'
-TURNS = (17, 25, 33, 40)
+TURNS = (17, 25, 33, 40, 50, 60)
 LINE = re.compile(r'Command line: Turn (\d+): red units (\d+).*?buildings (\d+) points \d+ worth (\d+).*?;\s*green units (\d+).*?buildings (\d+) points \d+ worth (\d+)')
 
 
@@ -41,7 +41,7 @@ def main():
     for l, d in zip(labels, data):
         print(f'## {l}')
         print(head)
-        sums = [0, 0, 0, 0]
+        sums = [0] * len(TURNS)
         for n in names:
             rows = d.get(n, {})
             cells = []
