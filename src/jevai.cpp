@@ -4529,7 +4529,11 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 (factories == 0 && CountOwnUnits(ADUMP) + CountPendingSites(ADUMP) >= 2) ||
                 // no Storage Unit while a plant is due: the stock pays for the plant (Fable's advice: 7 Storage Units
                 // on turns 55 to 105 in je35 world 9 seed 209 while one plant stood and 450-550 raw were stored)
-                heavy_plant_wanted || light_plant_due || extra_factory_due ||
+                // bundle 81: except one Storage Unit when the stock sits at the bare base's cap (w8 s71, w0 s101: raw 25 on 9 of
+                // 30 turn starts, the mine idle; the classic AI builds 2 Storage Units on turn 3-4)
+                ((heavy_plant_wanted || light_plant_due || extra_factory_due) &&
+                 !(base_capacity.raw <= 50 && base_stock.raw >= base_capacity.raw && GameManager_TurnCounter >= 10 &&
+                   CountOwnUnits(ADUMP) + CountPendingSites(ADUMP) == 0)) ||
                 !FindBuildSite(builder, unit_type, found_site)) {
                 continue;
             }

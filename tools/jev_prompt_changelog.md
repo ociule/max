@@ -984,3 +984,12 @@ Suite before: 12/15 acceptable, 0 forbidden, margin +0.28. The Light Vehicle Pla
 - Bundles 76 (the income fix takes 5-7 raw mine sites from turn 40) and 77 (the army-first threshold raised from 4 to 6
   combat units) were tried on 2026-11-24 and dropped: pooled 32 games 14/6/12 and 14/8/10 against bundle 75's 17/3/12
   (first / second / eliminated), inside the noise.
+
+## 2026-11-27: bundle 81 (controller only, no prompt change)
+
+- One Storage Unit is built when the bare base's raw stock sits at its cap of 25 (turn 10 on), even while a factory is due.
+  Before, the rule waited for the factory and the mine stood idle on full storage: w8 s71 and w0 s101 had raw 25 on 9 of 30
+  turn starts. The classic Expert AI builds 2-4 Storage Units from turn 3. Mock, normal raw, Expert: heldout 7 first / 8
+  second / 3 eliminated (bundle 75: 8/5/5); dev set without w3 s103 8 / 2 / 6 (75: 8.5/1.5/6). Not better in firsts,
+  fewer eliminations on the heldout set; kept as non-inferior with a clear mechanism. Bundles 78c, 79 (opening
+  purchase, early income gate) and 80 (Anti Aircraft from turn 45) were tried and dropped.
