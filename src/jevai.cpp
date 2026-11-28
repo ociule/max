@@ -91,7 +91,7 @@ static constexpr int32_t JevAi_EcoSpheresBeforeArmy = 3;
 /// off (the user, 2026-11-15, "ok go" to the proposal; j14/j15-long200: planes in all 6 games on turns 80 to 100, in
 /// 3 the first plane seen struck that turn or the next)
 static constexpr int32_t JevAi_EarlyAntiAirTurn = 70;
-static constexpr int32_t JevAi_EarlyAntiAirTurrets = 2;
+static constexpr int32_t JevAi_EarlyAntiAirTurrets = 3;
 
 /// Engineers kept: they build the air defense and lay the connectors (the user, 2026-11-15: Light Vehicle Plants are
 /// cheap, Jev could have several Engineers; j15-b14-long200: 2 or 3, one walking to a Radar 9 turns away when the
@@ -1815,6 +1815,28 @@ int32_t JevAi::CountUncoveredAirTargets(bool eco_spheres_only) const {
     }
 
     return count;
+}
+
+bool JevAi::IsEarlyRush() const {
+    // an armed enemy ground unit, not a Scout, seen within 30 cells of the base on the last 15 turns, before turn 50: the
+    // early mine is not for a base that is being rushed (w3 s7: an Assault Gun killed an Engineer on turn 20 and the mine
+    // Constructor on turn 26, 3 of 3 eliminated; the classic AI rushes on world 3)
+    if (GameManager_TurnCounter > 50) {
+        return false;
+    }
+
+    Point center;
+    int32_t extent;
+
+    if (!GetBaseCenter(center, extent)) {
+        return false;
+    }
+
+    return std::any_of(m_sightings.begin(), m_sightings.end(), [&](const Sighting& sighting) {
+        return !sighting.building && sighting.range > 0 && sighting.unit_type != SCOUT &&
+               GameManager_TurnCounter - sighting.turn <= 15 &&
+               JevAi_GetDistance(sighting.at, center) <= extent + 30;
+    });
 }
 
 bool JevAi::IsEarlyAirDefense() const {
@@ -5067,7 +5089,12 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
     // bundle 61: the income fix (more mines while the income is under the target) waited for the first Eco-sphere, which
     // comes on turn 126-146 at normal raw (40 at rich raw): fm65x3norm-200 had 2.8 to 3.3 mines at turn 120. From turn 30
     // on it runs without it.
-    if (!fuel_fix && (first_eco_started || GameManager_TurnCounter >= 30)) {
+    // bundle 93: the income fix from turn 14 once the Heavy and the Light Vehicle Plant stand or are being built (without
+    // the Light plant w9 s21 lost 3 of 3: it came on turn 42), unless the base is being rushed. On w8 s71 the second mine
+    // was ordered on turn 52, the base held 2 to 10 raw from turn 30 to 62 and the classic AI has 4 mines at turn 57.
+    if (!fuel_fix && (first_eco_started || GameManager_TurnCounter >= 30 ||
+                      (GameManager_TurnCounter >= 14 && CountOwnUnits(LANDPLT) >= 1 && HasOrBuilds(LIGHTPLT) &&
+                       !IsEarlyRush()))) {
         Cargo mining;
         Cargo mining_capacity;
 

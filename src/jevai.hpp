@@ -482,6 +482,7 @@ class JevAi final : public NoneAi {
     bool IsAirDefenseWanted() const;
     bool IsOutclassedByArmor(ResourceID unit_type) const;
     bool IsEarlyAirDefense() const;
+    bool IsEarlyRush() const;
     bool GetEcoSphereCenter(Point& center) const;
     int32_t CountFreeEngineers(const UnitInfo* except) const;
     std::vector<Point> FindDefenseSites(UnitInfo* builder, ResourceID unit_type) const;
