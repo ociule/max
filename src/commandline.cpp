@@ -387,6 +387,34 @@ void CommandLine_LogTurn(int32_t turn) {
     }
 
     SDL_Log("Command line: %s", line.c_str());
+
+    // census of unit types per team for the first 90 turns (opening study)
+    if (turn <= 90) {
+        for (int32_t team = PLAYER_TEAM_RED; team < PLAYER_TEAM_MAX - 1; ++team) {
+            if (UnitsManager_TeamInfo[team].team_type == TEAM_TYPE_NONE) {
+                continue;
+            }
+
+            std::map<std::string, int32_t> census;
+
+            for (auto* list : {&UnitsManager_MobileLandSeaUnits, &UnitsManager_MobileAirUnits,
+                               &UnitsManager_StationaryUnits}) {
+                for (auto it = list->Begin(), it_end = list->End(); it != it_end; ++it) {
+                    if ((*it).team == team && (*it).hits > 0) {
+                        ++census[std::string(ResourceManager_GetUnit((*it).GetUnitType()).GetSingularName())];
+                    }
+                }
+            }
+
+            std::string text;
+
+            for (const auto& entry : census) {
+                text += " " + entry.first + "=" + std::to_string(entry.second);
+            }
+
+            SDL_Log("Census: Turn %d %s:%s", turn, CommandLine_TeamNames[team], text.c_str());
+        }
+    }
 }
 
 bool CommandLine_LogResult(const WinLoss_Status& status, int32_t turn) {
