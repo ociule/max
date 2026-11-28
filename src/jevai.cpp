@@ -48,6 +48,7 @@
 #include "survey.hpp"
 #include "task.hpp"
 #include "teamunits.hpp"
+#include "ticktimer.hpp"
 #include "units_manager.hpp"
 
 using json = nlohmann::ordered_json;
@@ -11034,7 +11035,17 @@ bool JevAi::CheckEndTurn() {
         case State::WAIT_FOR_ANSWER: {
             std::string answer;
 
-            if (m_bridge.Poll(answer)) {
+            bool answered = m_bridge.Poll(answer);
+
+            // counted time (test games): the answer is awaited in this tick, so the number of ticks a question takes does not
+            // depend on how fast the answer server is
+            while (!answered && TickTimer_IsCounted() && SDL_GetTicks() - m_wait_start <= JevAi_AnswerTimeout) {
+                SDL_Delay(1);
+
+                answered = m_bridge.Poll(answer);
+            }
+
+            if (answered) {
                 Apply(answer);
 
                 return true;

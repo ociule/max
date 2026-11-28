@@ -21,6 +21,8 @@
 
 #include "paths_manager.hpp"
 
+#include <thread>
+
 #include <cmath>
 #include <vector>
 
@@ -238,6 +240,14 @@ void PathsManager::DispatchJobs() {
 
         if (!PrepareAndDispatchJob(request)) {
             ++GameStats_Turn.paths_answered_directly;
+        }
+
+        // counted time (test games): each search is delivered in the tick that asked for it, whatever the machine's load
+        if (TickTimer_IsCounted()) {
+            while (!m_dispatched_requests.empty()) {
+                PollResults();
+                std::this_thread::yield();
+            }
         }
     }
 

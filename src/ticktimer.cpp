@@ -22,6 +22,7 @@
 #include "ticktimer.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include "gnw.h"
@@ -36,9 +37,36 @@ static uint8_t TickTimer_TimeBenchmarkNextIndex;
 static uint8_t TickTimer_TimeBenchmarkIndices[TICKTIMER_BENCHMARK_ARRAY_SIZE];
 static uint64_t TickTimer_TimeBenchmarkValues[TICKTIMER_BENCHMARK_ARRAY_SIZE];
 
-bool TickTimer_HaveTimeToThink() noexcept { return (timer_get() - TickTimer_LastTimeStamp) <= TickTimer_TimeLimit; }
+/// JEV_THINK_CHECKS=N: the time to think is N checks per tick instead of milliseconds, so a game does not depend on the
+/// machine's load (test games only; 0 or unset keeps the clock)
+static int64_t TickTimer_CheckBudget() noexcept {
+    static const int64_t budget = [] {
+        const char* value = std::getenv("JEV_THINK_CHECKS");
+
+        return value ? std::atoll(value) : 0;
+    }();
+
+    return budget;
+}
+
+static int64_t TickTimer_ChecksThisTick;
+
+bool TickTimer_IsCounted() noexcept { return TickTimer_CheckBudget() > 0; }
+
+bool TickTimer_HaveTimeToThink() noexcept {
+    if (TickTimer_CheckBudget() > 0) {
+        return ++TickTimer_ChecksThisTick <= TickTimer_CheckBudget();
+    }
+
+    return (timer_get() - TickTimer_LastTimeStamp) <= TickTimer_TimeLimit;
+}
 
 bool TickTimer_HaveTimeToThink(uint64_t milliseconds) noexcept {
+    // the pacing of the ticks: counted games start the next tick when the path searches are done, not after a time
+    if (TickTimer_CheckBudget() > 0) {
+        return true;
+    }
+
     return (timer_get() - TickTimer_LastTimeStamp) <= milliseconds;
 }
 
@@ -113,4 +141,7 @@ uint64_t TickTimer_GetTimeLimit() noexcept { return TickTimer_TimeLimit; }
 
 uint64_t TickTimer_GetLastTimeStamp() noexcept { return TickTimer_LastTimeStamp; }
 
-void TickTimer_SetLastTimeStamp(const uint64_t time_stamp) noexcept { TickTimer_LastTimeStamp = time_stamp; }
+void TickTimer_SetLastTimeStamp(const uint64_t time_stamp) noexcept {
+    TickTimer_LastTimeStamp = time_stamp;
+    TickTimer_ChecksThisTick = 0;
+}
