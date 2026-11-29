@@ -5253,8 +5253,11 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
         // one plant; this block cleared every other builder script while a site was known)
         bool mines_wait = false;
 
+        // bundle 99: not while the base has fewer than 3 mines: a base with no spare power starts no mine, and a base that
+        // lacks fuel mines never has spare power (40 seeds at normal raw: the mine Constructor sat out most turns of the
+        // eliminated games, w17 s22 ordered no mine; with the rule 15 eliminations instead of 18, score 9 instead of -2)
         if (Complex* base = GetEconomyComplex()) {
-            mines_wait = base->power <= 0;
+            mines_wait = base->power <= 0 && CountOwnUnits(MININGST) + CountPendingSites(MININGST) >= 3;
         }
 
         for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
