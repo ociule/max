@@ -3616,8 +3616,8 @@ void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
 
     const int32_t spare_stock = raw_stock - builders_need;
 
-    // faster, one factory a turn: x2 while the stock pays the extra 9 a turn for 5 turns besides the reserve, x4 on a
-    // big stockpile
+    // faster, one factory a turn: x2 while the stock pays the extra 9 a turn for 5 turns besides the reserve (bundle
+    // 108: never x4, which triples the cost)
     for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
          ++it) {
         UnitInfo& factory = *it;
@@ -3625,16 +3625,16 @@ void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
         if (factory.team != m_team || factory.hits == 0 || !JevAi_IsFactory(factory.GetUnitType()) ||
             factory.GetComplex() != base || factory.GetOrder() != ORDER_BUILD ||
             factory.GetBuildList().GetCount() == 0 || factory.GetOrderState() == ORDER_STATE_UNIT_READY ||
-            factory.build_time <= 1 || factory.GetBuildRate() >= 4) {
+            factory.build_time <= 1 || factory.GetBuildRate() >= 2) {
             continue;
         }
 
         const int32_t fast = static_cast<int32_t>(m_fast_factories.size());
-        const int32_t rate = factory.GetBuildRate() < 2 ? 2 : 4;
+        const int32_t rate = 2;
         const int32_t extra = Cargo_GetRawConsumptionRate(factory.GetUnitType(), rate) -
                               Cargo_GetRawConsumptionRate(factory.GetUnitType(), factory.GetBuildRate());
 
-        if (rate == 4 ? spare_stock < 200 + 36 * fast : spare_stock < reserve + 5 * extra + 12 * fast) {
+        if (spare_stock < reserve + 5 * extra + 12 * fast) {
             continue;
         }
 
@@ -4990,6 +4990,12 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
 
             // one faster row, the fastest the cargo pays for: fewer near copies, fewer tokens
             for (const int32_t rate : {4, 2}) {
+                // bundle 108: x4 triples the cost, x2 doubles it; only a mine pays for x4 (the classic AI never
+                // builds at x4: j107 premium 652 raw by turn 100, 2/3 of it at x4)
+                if (rate == 4 && unit_type != MININGST) {
+                    continue;
+                }
+
                 int32_t speed_turns;
                 const int32_t speed_cost = builder->GetTurnsToBuild(unit_type, rate, &speed_turns);
 
@@ -5787,7 +5793,8 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
 
         factory->GetTurnsToBuild(unit_type, 1, &fastest_turns);
 
-        for (const int32_t speed : {4, 2}) {
+        // bundle 108: x2 at most (x4 triples the cost)
+        for (const int32_t speed : {2}) {
             int32_t speed_turns;
             const int32_t speed_cost = factory->GetTurnsToBuild(unit_type, speed, &speed_turns);
             const int32_t per_turn = Cargo_GetRawConsumptionRate(factory->GetUnitType(), speed);
