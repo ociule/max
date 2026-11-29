@@ -61,6 +61,13 @@ uint32_t CommandLine_GetSeed(uint32_t default_seed);
  */
 void CommandLine_LogTurn(int32_t turn);
 
+class Task;
+
+/**
+ * \brief Logs a classic AI build or unit request with the task that asked for it. Does nothing in a menu-started game.
+ */
+void CommandLine_LogRequest(Task& request);
+
 /**
  * \brief Logs the final ranking of a command line game.
  *

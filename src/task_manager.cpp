@@ -27,6 +27,7 @@
 #include "ailog.hpp"
 #include "aiplayer.hpp"
 #include "builder.hpp"
+#include "commandline.hpp"
 #include "game_manager.hpp"
 #include "gamestats.hpp"
 #include "missionmanager.hpp"
@@ -249,6 +250,7 @@ void TaskManager::CreateUnit(ResourceID unit_type, uint16_t team, Point site, Ta
     if (IsUnitNeeded(unit_type, team, task->GetPriority())) {
         SmartPointer<TaskCreateUnit> create_unit_task(new (std::nothrow) TaskCreateUnit(unit_type, task, site));
 
+        CommandLine_LogRequest(*create_unit_task);
         AppendTask(*create_unit_task);
     }
 }

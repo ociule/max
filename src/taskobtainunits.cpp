@@ -24,6 +24,7 @@
 #include "access.hpp"
 #include "ailog.hpp"
 #include "builder.hpp"
+#include "commandline.hpp"
 #include "task_manager.hpp"
 #include "taskcreateunit.hpp"
 #include "unit.hpp"
@@ -337,6 +338,7 @@ void TaskObtainUnits::RequestUnits(ResourceID unit_type, uint16_t team, int32_t 
         for (int64_t i = 0; i < buildable_count; ++i) {
             SmartPointer<TaskCreateUnit> create_unit_task(new (std::nothrow) TaskCreateUnit(unit_type, this, site));
 
+            CommandLine_LogRequest(*create_unit_task);
             TaskManager.AppendTask(*create_unit_task);
         }
     }

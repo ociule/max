@@ -21,6 +21,7 @@
 
 #include "commandline.hpp"
 
+#include <algorithm>
 #include <map>
 
 #include <SDL3/SDL.h>
@@ -31,6 +32,8 @@
 #include <string>
 
 #include "aicontroller.hpp"
+#include "cargo.hpp"
+#include "complex.hpp"
 #include "game_manager.hpp"
 #include "gamestats.hpp"
 #include "menu.hpp"
@@ -38,6 +41,7 @@
 #include "resource_manager.hpp"
 #include "settings.hpp"
 #include "task.hpp"
+#include "teamunits.hpp"
 #include "units_manager.hpp"
 #include "winloss.hpp"
 
@@ -415,6 +419,165 @@ void CommandLine_LogTurn(int32_t turn) {
             SDL_Log("Census: Turn %d %s:%s", turn, CommandLine_TeamNames[team], text.c_str());
         }
     }
+
+    // build order study: units and buildings that appeared or went since the last turn, per team
+    struct Seen {
+        uint16_t team;
+        std::string text;
+    };
+
+    static std::map<uint32_t, Seen> seen;
+    std::map<uint32_t, Seen> now;
+    std::string built[PLAYER_TEAM_MAX];
+    std::string gone[PLAYER_TEAM_MAX];
+
+    for (auto* list : {&UnitsManager_MobileLandSeaUnits, &UnitsManager_MobileAirUnits, &UnitsManager_StationaryUnits}) {
+        for (auto it = list->Begin(), it_end = list->End(); it != it_end; ++it) {
+            if ((*it).team < PLAYER_TEAM_MAX - 1 && (*it).hits > 0) {
+                std::string text = std::string(ResourceManager_GetUnit((*it).GetUnitType()).GetSingularName()) + " [" +
+                                   std::to_string((*it).grid_x + 1) + "," + std::to_string((*it).grid_y + 1) + "]";
+
+                if (!seen.contains((*it).GetId())) {
+                    built[(*it).team] += " " + text + ";";
+                }
+
+                now[(*it).GetId()] = {(*it).team, std::move(text)};
+            }
+        }
+    }
+
+    for (const auto& [id, entry] : seen) {
+        if (!now.contains(id)) {
+            gone[entry.team] += " " + entry.text + ";";
+        }
+    }
+
+    seen = std::move(now);
+
+    for (int32_t team = PLAYER_TEAM_RED; team < PLAYER_TEAM_MAX - 1; ++team) {
+        if (UnitsManager_TeamInfo[team].team_type == TEAM_TYPE_NONE) {
+            continue;
+        }
+
+        if (!built[team].empty()) {
+            SDL_Log("Built: Turn %d %s:%s", turn, CommandLine_TeamNames[team], built[team].c_str());
+        }
+
+        if (!gone[team].empty()) {
+            SDL_Log("Gone: Turn %d %s:%s", turn, CommandLine_TeamNames[team], gone[team].c_str());
+        }
+
+        // raw outside the bases' stock: carried by units, and spent so far on builds not finished yet
+        int32_t carried = 0;
+        int32_t carriers = 0;
+        int32_t in_progress = 0;
+        int32_t builds = 0;
+        int32_t premium = 0;
+        std::string fast;
+
+        for (auto* list :
+             {&UnitsManager_MobileLandSeaUnits, &UnitsManager_MobileAirUnits, &UnitsManager_StationaryUnits}) {
+            for (auto it = list->Begin(), it_end = list->End(); it != it_end; ++it) {
+                UnitInfo& unit = *it;
+
+                if (unit.team != team || unit.hits == 0) {
+                    continue;
+                }
+
+                if (!(unit.flags & STATIONARY)) {
+                    const int32_t raw = Cargo_GetInventory(&unit).raw;
+
+                    if (raw > 0) {
+                        carried += raw;
+                        ++carriers;
+                    }
+                }
+
+                if (unit.GetOrder() == ORDER_BUILD && unit.GetBuildList().GetCount() > 0 && unit.build_time > 0) {
+                    // build_time counts down by the rate each turn, which draws the rate's raw per turn
+                    const int32_t rate = std::max<int32_t>(1, unit.GetBuildRate());
+                    const int32_t total_turns =
+                        UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[team], unit.GetConstructedUnitType())
+                            ->GetAttribute(ATTRIB_TURNS);
+                    const int32_t per_turn = Cargo_GetRawConsumptionRate(unit.GetUnitType(), rate);
+
+                    if (total_turns > unit.build_time) {
+                        in_progress += (total_turns - unit.build_time) * per_turn / rate;
+                    }
+
+                    // what this turn's work costs above the normal rate
+                    const int32_t extra = per_turn - rate * Cargo_GetRawConsumptionRate(unit.GetUnitType(), 1);
+
+                    if (extra > 0) {
+                        premium += extra;
+                        fast += " " + std::string(ResourceManager_GetUnit(unit.GetUnitType()).GetSingularName()) + ">" +
+                                std::string(ResourceManager_GetUnit(unit.GetConstructedUnitType()).GetSingularName()) +
+                                " x" + std::to_string(rate) + " " + std::to_string(extra) + ";";
+                    }
+
+                    ++builds;
+                }
+            }
+        }
+
+        SDL_Log("Carry: Turn %d %s: raw carried %d by %d units, raw in %d unfinished builds %d, fast premium %d", turn,
+                CommandLine_TeamNames[team], carried, carriers, builds, in_progress, premium);
+
+        if (!fast.empty()) {
+            SDL_Log("Fast: Turn %d %s:%s", turn, CommandLine_TeamNames[team], fast.c_str());
+        }
+
+        // economy of each base: stocks/capacity, mining per turn, power, workers, mines switched off
+        if (UnitsManager_TeamInfo[team].team_units) {
+            auto& complexes = UnitsManager_TeamInfo[team].team_units->GetComplexes();
+
+            for (auto complex_it = complexes.Begin(), complex_end = complexes.End(); complex_it != complex_end;
+                 ++complex_it) {
+                Complex& complex = *complex_it;
+
+                if (complex.GetBuildings() < 2) {
+                    continue;
+                }
+
+                Cargo stock;
+                Cargo capacity;
+                Cargo mining;
+                Cargo minable;
+                int32_t mines_off = 0;
+
+                complex.GetCargoInfo(stock, capacity);
+                complex.GetCargoMining(mining, minable);
+
+                for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
+                     it != it_end; ++it) {
+                    if ((*it).GetComplex() == &complex && (*it).GetUnitType() == MININGST &&
+                        (*it).GetOrder() == ORDER_POWER_OFF) {
+                        ++mines_off;
+                    }
+                }
+
+                SDL_Log(
+                    "Econ: Turn %d %s: base %d buildings %d raw %d/%d fuel %d/%d gold %d/%d mining %d/%d/%d power %d "
+                    "workers %d mines off %d",
+                    turn, CommandLine_TeamNames[team], complex.GetId(), complex.GetBuildings(), stock.raw, capacity.raw,
+                    stock.fuel, capacity.fuel, stock.gold, capacity.gold, mining.raw, mining.fuel, mining.gold,
+                    complex.power, complex.workers, mines_off);
+            }
+        }
+    }
+}
+
+void CommandLine_LogRequest(Task& request) {
+    if (!CommandLine_Values.is_game) {
+        return;
+    }
+
+    Task* parent = request.GetParent();
+
+    SDL_Log("Request: Turn %d %s: %s (priority %d) for %s: %s", GameManager_TurnCounter,
+            CommandLine_TeamNames[request.GetTeam()], request.WriteStatusLog().c_str(), request.GetPriority(),
+            parent ? std::string(Task_GetName(parent)).c_str() : "none",
+            parent ? parent->WriteStatusLog().c_str() : "");
 }
 
 bool CommandLine_LogResult(const WinLoss_Status& status, int32_t turn) {

@@ -27,6 +27,7 @@
 #include "aiplayer.hpp"
 #include "builder.hpp"
 #include "buildmenu.hpp"
+#include "commandline.hpp"
 #include "missionmanager.hpp"
 #include "mouseevent.hpp"
 #include "resource_manager.hpp"
@@ -2668,6 +2669,7 @@ bool TaskManageBuildings::FindSiteForRadar(TaskCreateBuilding* task, Point& site
 }
 
 void TaskManageBuildings::AddCreateOrder(TaskCreateBuilding* task) {
+    CommandLine_LogRequest(*task);
     tasks.PushBack(*task);
     TaskManager.AppendTask(*task);
 }
