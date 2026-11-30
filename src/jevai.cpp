@@ -12071,6 +12071,24 @@ bool JevAi::CheckEndTurn() {
                 }
             }
 
+            // power before the Engineer's other work: short of power the Light Vehicle Plant that makes Engineers halts (bundle
+            // 120; b119: 18 turns a game on turns 30-100 with the fuel for one more Power Generator, ordered on 3% of them)
+            // one at a time, so that a crew is not sent away together
+            if (m_unit->GetUnitType() == ENGINEER && CountPendingSites(POWGEN) == 0) {
+                const auto generator = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
+                    return option.action == Action::BUILD && option.unit_type == POWGEN &&
+                           option.script == "the base needs power";
+                });
+
+                if (generator != m_options.end()) {
+                    const Option chosen = *generator;
+
+                    ApplyScripted(chosen, chosen.script.c_str());
+
+                    return true;
+                }
+            }
+
             // the crew of a new mine lays its line before any other work: it loads first when it stands next to a store
             if (const Link* line = m_unit->GetUnitType() == ENGINEER ? GetCrewLink(&*m_unit) : nullptr) {
                 const auto left = static_cast<int32_t>(
