@@ -3313,6 +3313,7 @@ void JevAi::BalanceEconomy() {
         int32_t generators = 0;
         // Power Stations burn 6 fuel for 6 power; their fuel is kept like the generators' (review 2026-11-14)
         int32_t stations = 0;
+        int32_t stations_on = 0;
         // the power the complex's buildings want, those switched off for want of power included
         int32_t demand = 0;
 
@@ -3321,6 +3322,7 @@ void JevAi::BalanceEconomy() {
             if ((*it).GetComplex() == complex && (*it).hits > 0 && (*it).GetOrder() != ORDER_IDLE) {
                 generators += (*it).GetUnitType() == POWGEN;
                 stations += (*it).GetUnitType() == POWERSTN;
+                stations_on += (*it).GetUnitType() == POWERSTN && (*it).GetOrder() == ORDER_POWER_ON;
                 demand += std::max(0, Cargo_GetPowerConsumptionRate((*it).GetUnitType()));
             }
         }
@@ -3328,9 +3330,14 @@ void JevAi::BalanceEconomy() {
         // fuel only for the generators the demand needs, and one spare (Fable's build order review, 2026-11-16:
         // every generator that stood took 2 fuel, 3 to 4 generators for a demand of 1 to 2, the landing mine fell
         // from 12 raw a turn to 8 in every je33-200 game)
-        const int32_t generators_needed =
-            std::clamp(demand + 1 + Cargo_GetPowerConsumptionRate(POWERSTN) * stations, 0, generators);
-        int32_t fuel_needed = generators_needed * generator_fuel + stations * Cargo_GetFuelConsumptionRate(POWERSTN);
+        // and not for a Power Station that is off and that the demand does not take; a running one keeps its fuel (bundle
+        // 121; b119: 0.3 to 0.9 of them off from turn 81, 6 fuel each, 2 to 6 fuel a turn mined and lost)
+        const int32_t station_power = -Cargo_GetPowerConsumptionRate(POWERSTN);
+        const int32_t stations_needed =
+            std::max(stations_on, std::min(stations, (demand + 1 + station_power - 1) / station_power));
+        const int32_t generators_needed = std::clamp(demand + 1 - station_power * stations_needed, 0, generators);
+        int32_t fuel_needed =
+            generators_needed * generator_fuel + stations_needed * Cargo_GetFuelConsumptionRate(POWERSTN);
         int32_t fuel_mined = 0;
         // a Gold Refinery turns gold into credits: its gold comes right after the generators' fuel
         int32_t gold_needed = 0;
@@ -3343,21 +3350,41 @@ void JevAi::BalanceEconomy() {
             }
         }
 
+        std::vector<UnitInfo*> mines;
+
         for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
              ++it) {
-            UnitInfo& station = *it;
-
-            if (station.GetComplex() != complex || station.GetUnitType() != MININGST || station.hits == 0 ||
-                (station.GetOrder() != ORDER_POWER_ON && station.GetOrder() != ORDER_POWER_OFF &&
-                 station.GetOrder() != ORDER_AWAIT)) {
-                continue;
+            if ((*it).GetComplex() == complex && (*it).GetUnitType() == MININGST && (*it).hits > 0 &&
+                ((*it).GetOrder() == ORDER_POWER_ON || (*it).GetOrder() == ORDER_POWER_OFF ||
+                 (*it).GetOrder() == ORDER_AWAIT)) {
+                (*it).fuel_mining = 0;
+                mines.push_back(it->Get());
             }
+        }
 
-            int32_t capacity = 16;
+        // fuel first where it costs no raw materials, then at their cost, from the running mines; then from the others
+        // (bundle 121; b119: 1 to 4 raw materials a turn given up for fuel that was lost, 208 a game)
+        for (const bool running : {true, false}) {
+            for (const bool room_only : {true, false}) {
+                for (UnitInfo* mine : mines) {
+                    if ((mine->GetOrder() == ORDER_POWER_ON) == running && fuel_needed > 0) {
+                        const int32_t room =
+                            room_only ? std::max(0, 16 - static_cast<int32_t>(mine->raw_mining_max)) : 16;
+                        const int32_t fuel = std::clamp(std::min<int32_t>(mine->fuel_mining_max, room) -
+                                                            static_cast<int32_t>(mine->fuel_mining),
+                                                        0, fuel_needed);
 
-            station.fuel_mining = std::min<int32_t>({station.fuel_mining_max, std::max(0, fuel_needed), capacity});
-            capacity -= station.fuel_mining;
-            fuel_needed -= station.fuel_mining;
+                        mine->fuel_mining += fuel;
+                        fuel_needed -= fuel;
+                    }
+                }
+            }
+        }
+
+        for (UnitInfo* mine : mines) {
+            UnitInfo& station = *mine;
+            int32_t capacity = 16 - station.fuel_mining;
+
             const int32_t refinery_gold =
                 std::min<int32_t>({station.gold_mining_max, std::max(0, gold_needed), capacity});
             capacity -= refinery_gold;
