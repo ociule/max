@@ -5528,6 +5528,12 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
             if (unit_type == TANK && !is_long_range && front_open_commanded > 0 && !crawler_wanted) {
                 script = "the Defend group has an open front line place";
             }
+
+            // a high stock fills the open places, the surplus ones included (bundle 114)
+            if (script.empty() && materials.raw >= 200 && outlook.now.limit != "raw" &&
+                unit_type == (is_long_range ? MISSLLCH : TANK)) {
+                script = "raw materials pile up: the Defend group has an open place";
+            }
             }
 
         } else if (unit_type == SP_FLAK) {
@@ -10611,7 +10617,11 @@ void JevAi::BeginTurn() {
         // 27 to 46 mined a turn, 70 to 125 stored, the army at a third to a half of classic's by turn 120)
         const int32_t surplus_cap = std::max(4, counts.raw_income / 4);
 
-        if (m_raw_surplus && m_surplus_places < surplus_cap) {
+        // a high stock counts too, rising or not: at the storage cap it cannot rise (bundle 114; b108: factories idle
+        // 2.2 of 5.4 on turns 141-180 while the base held 444 raw materials)
+        const bool high_stock = counts.raw_stock >= 200 && outlook.now.limit != "raw";
+
+        if ((m_raw_surplus || high_stock) && m_surplus_places < surplus_cap) {
             ++m_surplus_places;
 
             SDL_Log("Jev %s: raw materials pile up (%d stored, %d three turns ago): the Defend group takes %d more "
