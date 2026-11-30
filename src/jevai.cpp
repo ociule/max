@@ -10615,11 +10615,12 @@ void JevAi::BeginTurn() {
 
         // the cap grows with income, about one unit per 4 raw materials mined a turn (DEFENSE-LOOP-PLAN slice 5; j17-b16:
         // 27 to 46 mined a turn, 70 to 125 stored, the army at a third to a half of classic's by turn 120)
-        const int32_t surplus_cap = std::max(4, counts.raw_income / 4);
-
         // a high stock counts too, rising or not: at the storage cap it cannot rise (bundle 114; b108: factories idle
         // 2.2 of 5.4 on turns 141-180 while the base held 444 raw materials)
         const bool high_stock = counts.raw_stock >= 200 && outlook.now.limit != "raw";
+        // and one more place per 50 stored (bundle 115; b114: the cap of about 12 cheap units sank ~150 raw materials,
+        // the stock stayed at 449 on turns 141-180)
+        const int32_t surplus_cap = std::max(4, counts.raw_income / 4) + (high_stock ? counts.raw_stock / 50 : 0);
 
         if ((m_raw_surplus || high_stock) && m_surplus_places < surplus_cap) {
             ++m_surplus_places;
