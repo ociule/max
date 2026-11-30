@@ -2960,6 +2960,91 @@ bool JevAi::FindBuildSite(UnitInfo* builder, ResourceID unit_type, Point& site) 
     return best_score != INT64_MIN;
 }
 
+const JevAi::Link* JevAi::GetCrewLink(UnitInfo* engineer) {
+    // an Engineer lays about one connector in 2 turns, walks included, and a mine stands 11 turns after its order: one
+    // Engineer per 4 connectors, up to 4 (bundle 119; b117: 8 connectors in the median, half of them ordered when the mine
+    // stood, none for 55 of 164 mines, which then waited 5 turns in the median and 25 at the longest fifth)
+    m_mine_crew.erase(std::remove_if(m_mine_crew.begin(), m_mine_crew.end(),
+                                     [this](const auto& member) {
+                                         return std::none_of(m_links.begin(), m_links.end(),
+                                                             [&member](const Link& link) {
+                                                                 return link.unit_type == MININGST &&
+                                                                        link.mine == member.second;
+                                                             }) ||
+                                                [&member, this]() {
+                                                    for (auto it = UnitsManager_MobileLandSeaUnits.Begin(),
+                                                              it_end = UnitsManager_MobileLandSeaUnits.End();
+                                                         it != it_end; ++it) {
+                                                        if ((*it).team == m_team && (*it).hits > 0 &&
+                                                            (*it).GetId() == member.first) {
+                                                            return false;
+                                                        }
+                                                    }
+
+                                                    return true;
+                                                }();
+                                     }),
+                      m_mine_crew.end());
+
+    const auto member = std::find_if(m_mine_crew.begin(), m_mine_crew.end(),
+                                     [engineer](const auto& item) { return item.first == engineer->GetId(); });
+    const Link* result = nullptr;
+
+    if (member != m_mine_crew.end()) {
+        for (const Link& link : m_links) {
+            if (link.unit_type == MININGST && link.mine == member->second) {
+                result = &link;
+            }
+        }
+
+        return result;
+    }
+
+    // the line first; one Engineer stays for the air defense once planes were seen, or when there are three or more
+    const int32_t engineers = CountOwnUnits(ENGINEER);
+    const int32_t reserve = engineers >= 3 || (engineers == 2 && m_enemy_air_seen) ? 1 : 0;
+
+    if (static_cast<int32_t>(m_mine_crew.size()) >= engineers - reserve) {
+        return nullptr;
+    }
+
+    int32_t nearest = INT32_MAX;
+
+    for (const Link& link : m_links) {
+        if (link.unit_type != MININGST) {
+            continue;
+        }
+
+        int32_t left = 0;
+        int32_t distance = INT32_MAX;
+
+        for (const Point cell : link.connectors) {
+            if (JevAi_IsSiteFree(m_team, CNCT_4W, cell)) {
+                ++left;
+                distance = std::min(distance, JevAi_GetDistance(cell, Point(engineer->grid_x, engineer->grid_y)));
+            }
+        }
+
+        const auto crew = std::count_if(m_mine_crew.begin(), m_mine_crew.end(),
+                                        [&link](const auto& item) { return item.second == link.mine; });
+
+        if (left > 0 && crew < std::min(4, (left + 3) / 4) && distance < nearest) {
+            nearest = distance;
+            result = &link;
+        }
+    }
+
+    if (result) {
+        m_mine_crew.push_back({engineer->GetId(), result->mine});
+
+        SDL_Log("Jev %s: Engineer at %s joins the crew of the Mining Station at %s.", GetTeamName(),
+                JevAi_FormatPoint(Point(engineer->grid_x, engineer->grid_y)).c_str(),
+                JevAi_FormatPoint(result->mine).c_str());
+    }
+
+    return result;
+}
+
 bool JevAi::IsLauncherEngineer(UnitInfo* engineer) {
     // two Engineers of three or more build the Missile Launchers (bundle 55; the user, 2026-11-18: launchers at turn 120
     // "should be much higher"; fm54-200: 193 launcher orders in 18 games against 1044 connectors and 1829 trips for raw
@@ -3897,6 +3982,34 @@ static int32_t JevAi_RunnablePower(int32_t fuel, int32_t generators, int32_t sta
                                  running_generators * -Cargo_GetPowerConsumptionRate(POWGEN));
 }
 
+bool JevAi::HasEnoughEcoSpheres(int32_t turns_left, int32_t& own_points, int32_t& target_points) const {
+    int32_t working[PLAYER_TEAM_MAX] = {};
+
+    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+         ++it) {
+        working[(*it).team] += (*it).hits > 0 && (*it).GetUnitType() == GREENHSE && (*it).GetOrder() == ORDER_POWER_ON;
+    }
+
+    const int32_t build_turns = BuildMenu_GetTurnsToBuild(GREENHSE, m_team);
+
+    own_points = static_cast<int32_t>(UnitsManager_TeamInfo[m_team].team_points) + working[m_team] * turns_left +
+                 CountPendingSites(GREENHSE) * std::max(0, turns_left - build_turns);
+    target_points = 0;
+
+    for (int32_t team = PLAYER_TEAM_RED; team < PLAYER_TEAM_MAX - 1; ++team) {
+        if (team != m_team && UnitsManager_TeamInfo[team].team_type != TEAM_TYPE_NONE &&
+            UnitsManager_TeamInfo[team].team_type != TEAM_TYPE_ELIMINATED) {
+            // the classic AI goes on building them: one more per 20 turns is the median, and 1.5 a turn the 90th
+            // percentile above it (fitted on b108, checked on b115)
+            target_points = std::max(target_points,
+                                     static_cast<int32_t>(UnitsManager_TeamInfo[team].team_points) +
+                                         working[team] * turns_left + turns_left * 3 / 2 + turns_left * turns_left / 40);
+        }
+    }
+
+    return own_points >= target_points;
+}
+
 JevAi::EconomyCounts JevAi::CountEconomy() const {
     EconomyCounts counts;
     Complex* base = GetEconomyComplex();
@@ -4481,8 +4594,8 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 }
             }
 
-            // the objective is alive at turn 200 with 3 Eco-spheres and ranked first; classic scores few points (jb18:
-            // 0 to 34 at turn 120), so a fourth waits until the Defend group is full and raw materials pile up: the
+            // the objective is alive at turn 200 and ranked first; classic scores few points early (jb18: 0 to 34 at turn
+            // 120), so from the fourth on only as many as end ahead of it (bundle 117), and 60 raw materials stored: the
             // army they cost is what loses the base (jb18-long200 world 0: 6 Eco-spheres at turn 140, 14 units to 55)
             if (unit_type == GREENHSE) {
                 const int32_t eco_spheres = CountOwnUnits(GREENHSE) + CountPendingSites(GREENHSE);
@@ -4492,15 +4605,24 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 const int32_t open_places =
                     m_defend_size + m_surplus_places - combat - CountInProduction(true, false, false);
 
-                if (eco_spheres >= JevAi_EcoSpheresBeforeArmy && (open_places > 0 || base_stock.raw < 60)) {
-                    if (GameManager_TurnCounter != m_eco_pacing_logged) {
-                        m_eco_pacing_logged = GameManager_TurnCounter;
+                // just enough to end ahead of the enemy, the rest goes into the army (the user, 2026-11-30); without a
+                // turn limit a full Defend group decides
+                int32_t own_points = 0;
+                int32_t target_points = 0;
+                const int32_t turns_left = JevAi_GetTurnsLeft();
+                const bool holds = turns_left >= 0 ? HasEnoughEcoSpheres(turns_left, own_points, target_points)
+                                                   : open_places > 0;
 
-                        SDL_Log("Jev %s: a new Eco-sphere waits: %d stand or are being built, the Defend group has %d "
-                                "open places and the base stores %d raw materials.",
-                                GetTeamName(), eco_spheres, open_places, base_stock.raw);
-                    }
+                if (eco_spheres >= JevAi_EcoSpheresBeforeArmy && GameManager_TurnCounter != m_eco_pacing_logged) {
+                    m_eco_pacing_logged = GameManager_TurnCounter;
 
+                    SDL_Log("Jev %s: Eco-sphere target: %d stand or are ordered, %d points expected, target %d, %d open "
+                            "places, %d raw materials: %s.",
+                            GetTeamName(), eco_spheres, own_points, target_points, open_places, base_stock.raw,
+                            holds ? "enough" : base_stock.raw < 60 ? "short, low stock" : "one more");
+                }
+
+                if (eco_spheres >= JevAi_EcoSpheresBeforeArmy && (holds || base_stock.raw < 60)) {
                     continue;
                 }
             }
@@ -10519,6 +10641,7 @@ void JevAi::BeginTurn() {
         m_raid_spotter = 0;
         m_mine_constructor = 0;
         m_launcher_engineers.clear();
+        m_mine_crew.clear();
         m_miner_saving_turn = -100;
         m_miner_saving_since = -100;
         m_defend_scanner = 0;
@@ -10722,6 +10845,38 @@ void JevAi::BeginTurn() {
                                                         });
                                  }),
                   m_links.end());
+
+    // no line to a mine that does not come: it stands, a builder walks to its site or builds it, else its link and its
+    // crew are dropped (bundle 119; b117: the Constructor was lost for 47% of the sites chosen on turns 141-180)
+    m_links.erase(
+        std::remove_if(m_links.begin(), m_links.end(),
+                       [this](const Link& link) {
+                           if (link.unit_type != MININGST ||
+                               std::any_of(m_sites.begin(), m_sites.end(), [&link](const Site& site) {
+                                   return site.unit_type == MININGST && site.site == link.mine;
+                               })) {
+                               return false;
+                           }
+
+                           for (auto* list : {&UnitsManager_MobileLandSeaUnits, &UnitsManager_StationaryUnits}) {
+                               for (auto it = list->Begin(), it_end = list->End(); it != it_end; ++it) {
+                                   const bool stands = (*it).GetUnitType() == MININGST &&
+                                                       Point((*it).grid_x, (*it).grid_y) == link.mine;
+                                   const bool builds = JevAi_IsBuilder((*it).GetUnitType()) &&
+                                                       (*it).GetOrder() == ORDER_BUILD &&
+                                                       (*it).GetBuildList().GetCount() > 0 &&
+                                                       (*it).GetConstructedUnitType() == MININGST &&
+                                                       JevAi_GetDistance(Point((*it).grid_x, (*it).grid_y), link.mine) <= 1;
+
+                                   if ((*it).team == m_team && (*it).hits > 0 && (stands || builds)) {
+                                       return false;
+                                   }
+                               }
+                           }
+
+                           return true;
+                       }),
+        m_links.end());
 
     // a mine standing outside the powered base has no power: lay connectors to the base; so does a building across a
     // lane, which takes or gives power, workers or storage
@@ -11916,6 +12071,92 @@ bool JevAi::CheckEndTurn() {
                 }
             }
 
+            // the crew of a new mine lays its line before any other work: it loads first when it stands next to a store
+            if (const Link* line = m_unit->GetUnitType() == ENGINEER ? GetCrewLink(&*m_unit) : nullptr) {
+                const auto left = static_cast<int32_t>(
+                    std::count_if(line->connectors.begin(), line->connectors.end(),
+                                  [this](Point cell) { return JevAi_IsSiteFree(m_team, CNCT_4W, cell); }));
+                const auto find_load = [this](const char* action) {
+                    return std::find_if(m_options.begin(), m_options.end(), [action](const Option& option) {
+                        return option.data.value("action", "") == action;
+                    });
+                };
+                auto chosen_option = m_options.end();
+
+                // of a crew of two or more the first one builds the mine's Anti Aircraft before it lays connectors (the
+                // user, 2026-11-16: "engineer (one of two building connectors) builds AA")
+                const Point mine = line->mine;
+                const auto first = std::find_if(m_mine_crew.begin(), m_mine_crew.end(),
+                                                [mine](const auto& item) { return item.second == mine; });
+                const auto crew = std::count_if(m_mine_crew.begin(), m_mine_crew.end(),
+                                                [mine](const auto& item) { return item.second == mine; });
+                const std::vector<Point> uncovered = GetUncoveredRemoteMines();
+
+                if (crew >= 2 && first->first == m_unit->GetId() &&
+                    std::find(uncovered.begin(), uncovered.end(), mine) != uncovered.end()) {
+                    for (auto option = m_options.begin(); option != m_options.end(); ++option) {
+                        if (option->action == Action::BUILD && option->unit_type == ANTIAIR &&
+                            JevAi_InReach(option->destination, mine, GetAirCoverDistance()) &&
+                            (chosen_option == m_options.end() ||
+                             (option->destination == chosen_option->destination &&
+                              option->build_rate > chosen_option->build_rate))) {
+                            chosen_option = option;
+                        }
+                    }
+
+                    const int32_t turret_cost =
+                        BuildMenu_GetTurnsToBuild(ANTIAIR, m_team) * Cargo_GetRawConsumptionRate(ENGINEER, 1);
+
+                    if (chosen_option == m_options.end() && m_unit->storage < turret_cost) {
+                        chosen_option = find_load("refill");
+
+                        if (chosen_option == m_options.end()) {
+                            chosen_option = find_load("go_refill");
+                        }
+                    }
+
+                    if (chosen_option != m_options.end()) {
+                        const Option chosen = *chosen_option;
+
+                        ApplyScripted(chosen, "the crew of a new mine builds its Anti Aircraft");
+
+                        return true;
+                    }
+                }
+
+                // only a refill that fills what the next connectors take
+                const int32_t load = 2 * std::min(4, left);
+
+                if (m_unit->storage < load) {
+                    chosen_option = find_load("refill");
+
+                    if (chosen_option != m_options.end() && m_unit->storage >= 2 &&
+                        chosen_option->data.value("base_raw", 0) < load - m_unit->storage) {
+                        chosen_option = m_options.end();
+                    }
+                }
+
+                if (chosen_option == m_options.end()) {
+                    chosen_option = std::find_if(m_options.begin(), m_options.end(), [line](const Option& option) {
+                        return option.action == Action::BUILD && option.unit_type == CNCT_4W &&
+                               std::find(line->connectors.begin(), line->connectors.end(), option.destination) !=
+                                   line->connectors.end();
+                    });
+                }
+
+                if (chosen_option == m_options.end() && m_unit->storage < 2) {
+                    chosen_option = find_load("go_refill");
+                }
+
+                if (chosen_option != m_options.end()) {
+                    const Option chosen = *chosen_option;
+
+                    ApplyScripted(chosen, "the crew of a new mine lays its line");
+
+                    return true;
+                }
+            }
+
             // the launcher Engineers: a full load first when the base stores it, then the next Missile Launcher at the
             // fastest row the load pays for: 7 turns with 40 raw materials instead of 11 with 22 (bundle 55; the user,
             // 2026-11-18: "can we use 2x and 4x")
@@ -11948,6 +12189,43 @@ bool JevAi::CheckEndTurn() {
                     const Option chosen = *launcher;
 
                     ApplyScripted(chosen, "a launcher Engineer builds the next Missile Launcher");
+
+                    return true;
+                }
+            }
+
+            // the connectors of a cut off factory come before Radar and air defense work, for every builder (bundle 118;
+            // b117 w9 s33: a Light Vehicle Plant one connector short from turn 42 to 96, the only Engineer built Radars
+            // and turrets)
+            if (is_construction) {
+                const auto find_connector = [this](const auto& wanted) {
+                    return std::find_if(m_options.begin(), m_options.end(), [this, &wanted](const Option& option) {
+                        return option.action == Action::BUILD && option.unit_type == CNCT_4W &&
+                               std::any_of(m_links.begin(), m_links.end(), [&option, &wanted](const Link& link) {
+                                   return wanted(link) && std::find(link.connectors.begin(), link.connectors.end(),
+                                                                    option.destination) != link.connectors.end();
+                               });
+                    });
+                };
+                const auto stands = [this](const Link& link) {
+                    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
+                         it != it_end; ++it) {
+                        if ((*it).team == m_team && (*it).hits > 0 && (*it).GetUnitType() == link.unit_type &&
+                            Point((*it).grid_x, (*it).grid_y) == link.mine) {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                };
+
+                const auto joining = find_connector(
+                    [&stands](const Link& link) { return JevAi_IsFactory(link.unit_type) && stands(link); });
+
+                if (joining != m_options.end()) {
+                    const Option chosen = *joining;
+
+                    ApplyScripted(chosen, "a standing building waits for this connector");
 
                     return true;
                 }

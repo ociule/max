@@ -201,6 +201,10 @@ class JevAi final : public NoneAi {
     uint32_t m_mine_constructor{0};
     /// Bundle 55: two Engineers that build only Missile Launchers while launchers are wanted.
     std::vector<uint32_t> m_launcher_engineers;
+    /// The line crew of each new mine: Engineer (UnitInfo::GetId()) and the mine whose connectors it lays until they all
+    /// stand (the user, 2026-11-30: enough Engineers to build them while the mine is built, a task group per new mine).
+    std::vector<std::pair<uint32_t, Point>> m_mine_crew;
+    const Link* GetCrewLink(UnitInfo* engineer);
     /// The last turn the mine Constructor saved up for a known site: the others start no other building.
     int32_t m_miner_saving_turn{-100};
     /// The first turn of the mine Constructor's current saving run: it saves 8 turns at most.
@@ -443,6 +447,9 @@ class JevAi final : public NoneAi {
     bool GetBasePosition(Point& position) const;
     Complex* GetEconomyComplex() const;
     EconomyCounts CountEconomy() const;
+    /// Whether the working and ordered Eco-spheres are enough to end ahead of every enemy team, from the numbers the
+    /// Score report shows a human player: points, working Eco-spheres and the turns left.
+    bool HasEnoughEcoSpheres(int32_t turns_left, int32_t& own_points, int32_t& target_points) const;
     EconomyOutlook GetEconomyOutlook(const EconomyCounts& counts) const;
     EconomyOutlook GetEconomyOutlook() const { return GetEconomyOutlook(CountEconomy()); }
     /// Adds what an option fixes in the economy outlook to its facts and data.
