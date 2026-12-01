@@ -38,6 +38,7 @@
 #include "buildmenu.hpp"
 #include "cargo.hpp"
 #include "game_manager.hpp"
+#include "gamestats.hpp"
 #include "menu.hpp"
 #include "researchmenu.hpp"
 #include "settings.hpp"
@@ -1018,7 +1019,7 @@ bool JevAi::ClearExit(UnitInfo* parent) {
 
         ++m_turn_exit_clears;
         m_turn_cleared_units.push_back(blocker->GetId());
-        m_wait_start = SDL_GetTicks();
+        StartWait();
         m_state = State::WAIT_FOR_UNIT;
 
         return true;
@@ -3155,7 +3156,7 @@ bool JevAi::FireDefenses() {
         UnitsManager_SetNewOrder(&launcher, ORDER_MOVE_TO_ATTACK, ORDER_STATE_EXECUTING_ORDER);
 
         ++m_turn_attacks;
-        m_wait_start = SDL_GetTicks();
+        StartWait();
         m_state = State::WAIT_FOR_UNIT;
 
         return true;
@@ -3235,7 +3236,7 @@ bool JevAi::ReleaseFinishedUnit() {
                         m_unit = &unit;
                         m_last_action = Action::STAY;
                         m_move_start = Point(unit.grid_x, unit.grid_y);
-                        m_wait_start = SDL_GetTicks();
+                        StartWait();
                         m_state = State::WAIT_FOR_UNIT;
 
                         return true;
@@ -6452,7 +6453,7 @@ int32_t JevAi::ScriptToPost(UnitInfo* unit, Point anchor, const char* role) {
     UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
 
     ++m_turn_moves;
-    m_wait_start = SDL_GetTicks();
+    StartWait();
     m_state = State::WAIT_FOR_UNIT;
 
     return 1;
@@ -6908,7 +6909,7 @@ int32_t JevAi::ScriptSurveyor(UnitInfo* unit) {
         UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
 
         ++m_turn_moves;
-        m_wait_start = SDL_GetTicks();
+        StartWait();
         m_state = State::WAIT_FOR_UNIT;
 
         return 1;
@@ -7394,7 +7395,7 @@ int32_t JevAi::ScriptScout(UnitInfo* unit) {
     UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
 
     ++m_turn_moves;
-    m_wait_start = SDL_GetTicks();
+    StartWait();
     m_state = State::WAIT_FOR_UNIT;
 
     return 1;
@@ -7811,7 +7812,7 @@ int32_t JevAi::ScriptSupport(UnitInfo* unit) {
         m_unit = unit;
         m_scripted = true;
         m_last_action = Action::STAY;
-        m_wait_start = SDL_GetTicks();
+        StartWait();
         m_state = State::WAIT_FOR_UNIT;
 
         return 1;
@@ -7853,7 +7854,7 @@ int32_t JevAi::ScriptSupport(UnitInfo* unit) {
     UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
 
     ++m_turn_moves;
-    m_wait_start = SDL_GetTicks();
+    StartWait();
     m_state = State::WAIT_FOR_UNIT;
 
     return 1;
@@ -8435,7 +8436,7 @@ int32_t JevAi::TakeAirCover(UnitInfo* unit) {
     UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
 
     ++m_turn_moves;
-    m_wait_start = SDL_GetTicks();
+    StartWait();
     m_state = State::WAIT_FOR_UNIT;
 
     return 1;
@@ -8530,7 +8531,7 @@ int32_t JevAi::ChaseRaider(UnitInfo* unit, Point raider, const char* role) {
     UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
 
     ++m_turn_moves;
-    m_wait_start = SDL_GetTicks();
+    StartWait();
     m_state = State::WAIT_FOR_UNIT;
 
     return 1;
@@ -10280,7 +10281,7 @@ void JevAi::WalkToSite(ResourceID unit_type, Point site, int32_t build_rate) {
 
     UnitsManager_SetNewOrder(&*m_unit, ORDER_MOVE, ORDER_STATE_INIT);
 
-    m_wait_start = SDL_GetTicks();
+    StartWait();
     m_state = State::WAIT_FOR_UNIT;
 }
 
@@ -10461,7 +10462,7 @@ void JevAi::Apply(const std::string& answer) {
             BalanceEconomy();
             StartBuilding(&*m_unit, option->unit_type, Point(0, 0), option->build_rate);
 
-            m_wait_start = SDL_GetTicks();
+            StartWait();
             m_state = State::WAIT_FOR_UNIT;
         } break;
 
@@ -10530,7 +10531,7 @@ void JevAi::Apply(const std::string& answer) {
 
             m_refill_source = source;
 
-            m_wait_start = SDL_GetTicks();
+            StartWait();
             m_state = State::WAIT_FOR_UNIT;
         } break;
 
@@ -10560,7 +10561,7 @@ void JevAi::Apply(const std::string& answer) {
                 UnitsManager_SetNewOrder(&*m_unit, ORDER_MOVE, ORDER_STATE_INIT);
 
                 ++m_turn_moves;
-                m_wait_start = SDL_GetTicks();
+                StartWait();
                 m_state = State::WAIT_FOR_UNIT;
                 break;
             }
@@ -10569,7 +10570,7 @@ void JevAi::Apply(const std::string& answer) {
                                      in_range ? ORDER_STATE_EXECUTING_ORDER : ORDER_STATE_MOVE_INIT);
 
             ++m_turn_attacks;
-            m_wait_start = SDL_GetTicks();
+            StartWait();
             m_state = State::WAIT_FOR_UNIT;
         } break;
 
@@ -10592,7 +10593,7 @@ void JevAi::Apply(const std::string& answer) {
             UnitsManager_SetNewOrder(&*m_unit, ORDER_MOVE, ORDER_STATE_INIT);
 
             ++m_turn_moves;
-            m_wait_start = SDL_GetTicks();
+            StartWait();
             m_state = State::WAIT_FOR_UNIT;
         } break;
     }
@@ -11229,6 +11230,17 @@ bool JevAi::SetupStrategy() {
     return result;
 }
 
+void JevAi::StartWait() {
+    m_wait_start = SDL_GetTicks();
+    m_wait_tick = GameStats_TickCount;
+}
+
+bool JevAi::HasUnitTimedOut() const {
+    // counted time (test games): ticks, so a game does not depend on the machine's load
+    return TickTimer_IsCounted() ? GameStats_TickCount - m_wait_tick >= 4800
+                                 : SDL_GetTicks() - m_wait_start >= JevAi_UnitTimeout;
+}
+
 bool JevAi::CheckEndTurn() {
     if (UnitsManager_TeamInfo[m_team].finished_turn || !GameManager_IsActiveTurn(m_team)) {
         return false;
@@ -11274,7 +11286,7 @@ bool JevAi::CheckEndTurn() {
 
             if (m_last_action == Action::REFILL) {
                 if (m_refill_source && m_refill_source->GetOrder() == ORDER_TRANSFER &&
-                    SDL_GetTicks() - m_wait_start < JevAi_UnitTimeout) {
+                    !HasUnitTimedOut()) {
                     return false;
                 }
 
@@ -11298,7 +11310,7 @@ bool JevAi::CheckEndTurn() {
 
             if (m_last_action == Action::PRODUCE) {
                 if (m_unit->GetOrder() == ORDER_BUILD && m_unit->GetOrderState() == ORDER_STATE_INIT &&
-                    SDL_GetTicks() - m_wait_start < JevAi_UnitTimeout) {
+                    !HasUnitTimedOut()) {
                     return false;
                 }
 
@@ -11321,7 +11333,14 @@ bool JevAi::CheckEndTurn() {
             const bool is_idle = (Task_IsReadyToTakeOrders(&*m_unit) || (m_unit->flags & STATIONARY)) &&
                                  m_unit->GetOrder() != ORDER_ACTIVATE && !UnitsManager_CombatEffectsActive;
 
-            if (!is_idle && SDL_GetTicks() - m_wait_start < JevAi_UnitTimeout) {
+            // a unit that fired its last shot keeps its attack order while the target lives, for the next turn: nothing
+            // ends the order this turn, so the attack is over (435 of 7490 of b121's turns took 29 seconds or more)
+            const bool is_attack_over = m_unit->GetOrder() == ORDER_MOVE_TO_ATTACK &&
+                                        m_unit->GetOrderState() == ORDER_STATE_EXECUTING_ORDER &&
+                                        (m_unit->shots == 0 || m_unit->ammo == 0) && !m_unit->delayed_reaction &&
+                                        !UnitsManager_CombatEffectsActive;
+
+            if (!is_idle && !is_attack_over && !HasUnitTimedOut()) {
                 return false;
             }
 
@@ -11385,7 +11404,7 @@ bool JevAi::CheckEndTurn() {
                     UnitsManager_SetNewOrder(&*m_unit, ORDER_MOVE_TO_ATTACK, ORDER_STATE_EXECUTING_ORDER);
 
                     ++m_turn_attacks;
-                    m_wait_start = SDL_GetTicks();
+                    StartWait();
 
                     return false;
                 }
@@ -11436,7 +11455,7 @@ bool JevAi::CheckEndTurn() {
             if (m_turn_questions < JevAi_MaxQuestionsPerTurn) {
                 if (!m_unit && !m_command_trigger.empty()) {
                     if (AskCommand()) {
-                        m_wait_start = SDL_GetTicks();
+                        StartWait();
                         m_state = State::WAIT_FOR_ANSWER;
                     }
 
@@ -11656,7 +11675,7 @@ bool JevAi::CheckEndTurn() {
                         }
 
                         if (m_options.size() > 1 && Ask(factory, JevAi_FactoryInstructions)) {
-                            m_wait_start = SDL_GetTicks();
+                            StartWait();
                             m_state = State::WAIT_FOR_ANSWER;
 
                         } else {
@@ -12488,7 +12507,7 @@ bool JevAi::CheckEndTurn() {
 
             if (m_options.size() > 1 &&
                 Ask(&*m_unit, is_construction ? JevAi_ConstructionInstructions : JevAi_MilitaryInstructions)) {
-                m_wait_start = SDL_GetTicks();
+                StartWait();
                 m_state = State::WAIT_FOR_ANSWER;
 
             } else {

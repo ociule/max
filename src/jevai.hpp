@@ -257,6 +257,9 @@ class JevAi final : public NoneAi {
     SmartPointer<UnitInfo> m_pending_attack;
     Point m_move_start;
     uint64_t m_wait_start{0};
+    uint64_t m_wait_tick{0};
+    void StartWait();
+    bool HasUnitTimedOut() const;
     int32_t m_unit_picks{0};
     int32_t m_request_id{0};
     int32_t m_turn_questions{0};
