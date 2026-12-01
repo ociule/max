@@ -270,7 +270,7 @@ bool TaskKillUnit::GetNewUnits() {
                     for (uint32_t i = 0; i < table.GetCount(); ++i) {
                         if (table[i].unit_type != INVALID_ID) {
                             if (UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], table[i].unit_type)
-                                        ->GetAttribute(ATTRIB_TURNS) > turns_till_mission_end ||
+                                        ->GetAttribute(ATTRIB_TURNS) >= turns_till_mission_end ||
                                 (ResourceManager_GetUnit(table[i].unit_type).GetFlags() & REGENERATING_UNIT)) {
                                 table[i].weight = 0;
                             }

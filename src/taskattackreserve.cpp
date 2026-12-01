@@ -144,7 +144,7 @@ void TaskAttackReserve::AddUnit(UnitInfo& unit) {
                     const auto builder_type = Builder_GetBuilderType(m_team, table[i].unit_type);
                     if (builder_type == INVALID_ID || builder_type != unit.GetUnitType() ||
                         UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[m_team], table[i].unit_type)
-                                ->GetAttribute(ATTRIB_TURNS) > turns_till_mission_end) {
+                                ->GetAttribute(ATTRIB_TURNS) >= turns_till_mission_end) {
                         table[i].weight = 0;
                     }
                 }

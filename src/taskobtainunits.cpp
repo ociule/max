@@ -300,7 +300,7 @@ void TaskObtainUnits::RequestUnits(ResourceID unit_type, uint16_t team, int32_t 
 
     AILOG(log, "Task: Request {}.", ResourceManager_GetUnit(unit_type).GetSingularName().data());
 
-    if (Task_EstimateTurnsTillMissionEnd() >=
+    if (Task_EstimateTurnsTillMissionEnd() >
         UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[task_team], unit_type)->GetAttribute(ATTRIB_TURNS)) {
         uint32_t unit_counters[UNIT_END];
         const auto builder_type = Builder_GetBuilderType(m_team, unit_type);
