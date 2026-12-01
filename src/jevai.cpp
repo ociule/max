@@ -3603,6 +3603,21 @@ void JevAi::BalanceEconomy() {
             }
         }
 
+        // research upgrades attack, armor and hits: a Research Center starts off and nothing else switches it on (bundle 131;
+        // b129: 1.5 stood, none was ever on, turns 161-200: a Jev Tank did 3.5 damage to a Tank, classic's 8.1)
+        for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
+             it != it_end; ++it) {
+            if ((*it).GetComplex() == complex && (*it).GetUnitType() == RESEARCH && (*it).hits > 0 &&
+                ((*it).GetOrder() == ORDER_POWER_OFF || (*it).GetOrder() == ORDER_AWAIT) &&
+                power_left >= Cargo_GetPowerConsumptionRate(RESEARCH) &&
+                workers_left >= Cargo_GetLifeConsumptionRate(RESEARCH)) {
+                UnitsManager_SetNewOrder(it->Get(), ORDER_POWER_ON, ORDER_STATE_INIT);
+
+                power_left -= Cargo_GetPowerConsumptionRate(RESEARCH);
+                workers_left -= Cargo_GetLifeConsumptionRate(RESEARCH);
+            }
+        }
+
         // the mines that waited for the Eco-spheres take the power left
         for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End();
              it != it_end && eco_waits; ++it) {
