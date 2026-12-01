@@ -333,8 +333,12 @@ class JevAi final : public NoneAi {
     int32_t CountConnectorsToBase(ResourceID unit_type, Point site, std::vector<Point>* path = nullptr) const;
     /// Factories switched to a faster speed while raw materials pile up (UnitInfo::GetId()).
     std::vector<uint32_t> m_fast_factories;
+    /// Of these, the ones at x2 only because the store is full: normal speed again under 80% of it (bundle 125).
+    std::vector<uint32_t> m_overflow_factories;
     /// Raw materials pile up: the factories produce faster, and back at normal speed as the stock runs low.
     void AdjustFactorySpeed(int32_t raw_stock);
+    /// The base's raw materials fill at least 90% of a store of 200 or more (bundle 128).
+    static bool IsStoreFull(int32_t raw_stock, int32_t raw_capacity);
     /// Every Heavy Vehicle Plant produces, none idle or waiting.
     bool FactoriesBusy() const;
     /// Mobile units lost this game by type: replacements of units that keep dying stop being scripted or offered.

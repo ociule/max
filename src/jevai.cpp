@@ -3640,6 +3640,11 @@ bool JevAi::FactoriesBusy() const {
     return factories > 0;
 }
 
+bool JevAi::IsStoreFull(int32_t raw_stock, int32_t raw_capacity) {
+    // 90% of a store of at least 200: a full store cannot rise, so HasRawSurplus never sees it
+    return raw_stock >= 200 && raw_stock * 10 >= raw_capacity * 9;
+}
+
 void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
     // raw materials piling up are the signal to build more (the user, 2026-11-14: queue in the factories, also at
     // higher speed, at least for a while). x2 takes 4 times the raw materials a turn for twice the speed, x4 12 times
@@ -3652,6 +3657,11 @@ void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
     if (!base) {
         return;
     }
+
+    Cargo materials;
+    Cargo capacity;
+
+    base->GetCargoInfo(materials, capacity);
 
     const auto set_rate = [this, base](UnitInfo& factory, int32_t rate) {
         const int32_t old_rate = factory.GetBuildRate();
@@ -3682,9 +3692,17 @@ void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
 
         const int32_t fast = static_cast<int32_t>(m_fast_factories.size());
 
-        if (raw_stock < reserve + 12 * fast || (!m_raw_surplus && raw_stock < 40) ||
+        const bool overflow_over =
+            !m_raw_surplus && materials.raw * 10 < capacity.raw * 8 &&
+            std::find(m_overflow_factories.begin(), m_overflow_factories.end(), factory.GetId()) !=
+                m_overflow_factories.end();
+
+        if (raw_stock < reserve + 12 * fast || (!m_raw_surplus && raw_stock < 40) || overflow_over ||
             factory.GetComplex() != base) {
             set_rate(factory, 1);
+            m_overflow_factories.erase(
+                std::remove(m_overflow_factories.begin(), m_overflow_factories.end(), factory.GetId()),
+                m_overflow_factories.end());
 
             SDL_Log("Jev %s: %s produces at normal speed again, %d raw materials stored.", GetTeamName(),
                     JevAi_GetUnitName(&factory).c_str(), raw_stock);
@@ -3711,7 +3729,10 @@ void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
                                           }),
                            m_fast_factories.end());
 
-    if (!m_raw_surplus) {
+    // a full store cannot rise, so it is no surplus (HasRawSurplus), and what is mined into it is lost: x2 then costs nothing
+    // (bundle 125; b121: a store at 90% or more on 30% of the turns 101-180, in 37 of 40 games, 0.9 of 3.8 working plants at
+    // x2)
+    if (!m_raw_surplus && !IsStoreFull(materials.raw, capacity.raw)) {
         return;
     }
 
@@ -3761,6 +3782,10 @@ void JevAi::AdjustFactorySpeed(int32_t raw_stock) {
             if (std::find(m_fast_factories.begin(), m_fast_factories.end(), factory.GetId()) ==
                 m_fast_factories.end()) {
                 m_fast_factories.push_back(factory.GetId());
+            }
+
+            if (!m_raw_surplus) {
+                m_overflow_factories.push_back(factory.GetId());
             }
 
             return;
@@ -4504,6 +4529,8 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
         !heavy_plant_wanted && !light_plant_due && !factory_being_built &&
         ((m_raw_surplus && ((m_surplus_places >= 4 && m_surplus_turns >= 3) || counts.raw_stock >= 100) &&
           FactoriesBusy()) ||
+         (IsStoreFull(counts.raw_stock, counts.raw_capacity) && heavy_plants > 0 && heavy_plants < 10 &&
+          FactoriesBusy()) ||
          income_factory_due) &&
         outlook.now.limit != "fuel" &&
         // bundle 64: not a factory the power cannot run (fm74x3norm-200 w3 s7: 4 Heavy Vehicle Plants and a Light
@@ -4542,11 +4569,17 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             }
 
         } else if (unit_type == POWERSTN) {
+            // a full store short of power: one Station more of the fuel mined (bundle 129; h1: no power left on 70% of
+            // the full-store turns, 10 Generators and 1.5 Stations on 32 fuel, which would run 5 Stations)
+            const bool full_store_short =
+                IsStoreFull(counts.raw_stock, counts.raw_capacity) && power_generated <= power_needed &&
+                (counts.stations + 1) * Cargo_GetFuelConsumptionRate(POWERSTN) <= counts.fuel_capacity;
+
             // 6 power for 6 fuel, twice a Power Generator's power per fuel: when fuel or power holds back the next
             // Eco-sphere and the base mines the fuel to run it; one at a time (engine: cargo.cpp, OptimizePowerProduction
             // runs stations first)
-            if ((outlook.now.limit != "fuel" && outlook.now.limit != "power" && outlook.later.limit != "fuel" &&
-                 outlook.later.limit != "power") ||
+            if ((!full_store_short && outlook.now.limit != "fuel" && outlook.now.limit != "power" &&
+                 outlook.later.limit != "fuel" && outlook.later.limit != "power") ||
                 counts.fuel_capacity < Cargo_GetFuelConsumptionRate(POWERSTN) ||
                 std::any_of(m_sites.begin(), m_sites.end(),
                             [](const Site& pending) { return pending.unit_type == POWERSTN; }) ||
@@ -4566,7 +4599,11 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             }
 
         } else if (JevAi_IsFactory(unit_type)) {
-            if ((unit_type != LIGHTPLT && unit_type != LANDPLT) || CountOwnUnits(unit_type) >= 4) {
+            // 4 of each; up to 10 Heavy Vehicle Plants while the store is full (bundle 129; h1: exactly 4 on 89% of the
+            // full-store turns 101-180, with raw materials for 7)
+            const int32_t most = unit_type == LANDPLT && IsStoreFull(counts.raw_stock, counts.raw_capacity) ? 10 : 4;
+
+            if ((unit_type != LIGHTPLT && unit_type != LANDPLT) || CountOwnUnits(unit_type) >= most) {
                 continue;
             }
 
@@ -5217,7 +5254,9 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
     // bundle 64: factories halted for want of power while raw materials are stored: the fuel mined runs a Power Station
     // (6 power for 6 fuel, twice a generator's power per fuel); fm74x3norm-200 w3 s7: power 6 for a need of 10 to 12
     // from turn 70 to 120, a Power Station only by a mock's random pick, 250 raw materials unused
-    if (!fuel_fix && factories > 0 && counts.raw_stock >= 40 && power_needed > power_generated) {
+    if (!fuel_fix && factories > 0 && counts.raw_stock >= 40 &&
+        (power_needed > power_generated ||
+         (IsStoreFull(counts.raw_stock, counts.raw_capacity) && power_needed >= power_generated))) {
         for (Option& option : m_options) {
             if (option.action == Action::BUILD && option.unit_type == POWERSTN && option.script.empty()) {
                 option.script = "the factories lack power";
@@ -5857,7 +5896,7 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
                 // (Fable's advice, 2026-11-16: bundle 22's plants were ordered, not standing, for want of builders)
                 script = "the mine Constructor leaves one builder for the rest";
 
-            } else if (constructors < 4 && materials.raw >= 150) {
+            } else if (constructors < (IsStoreFull(materials.raw, capacity.raw) ? 6 : 4) && materials.raw >= 150) {
                 // bundle 54: the stock pays for more large buildings at a time
                 script = "raw materials pile up: another Constructor";
             }
@@ -10653,6 +10692,7 @@ void JevAi::BeginTurn() {
         m_surplus_turns = 0;
         m_lane_origin = Point(-1, -1);
         m_fast_factories.clear();
+        m_overflow_factories.clear();
         m_threats.clear();
         m_idle_factories.clear();
         m_idle_builders.clear();
@@ -10771,7 +10811,11 @@ void JevAi::BeginTurn() {
         const bool high_stock = counts.raw_stock >= 200 && outlook.now.limit != "raw";
         // and one more place per 50 stored (bundle 115; b114: the cap of about 12 cheap units sank ~150 raw materials,
         // the stock stayed at 449 on turns 141-180)
-        const int32_t surplus_cap = std::max(4, counts.raw_income / 4) + (high_stock ? counts.raw_stock / 50 : 0);
+        // no cap while the store is full: what is mined into it is lost (bundle 128; h1: 56 raw materials a turn arrive beyond
+        // the cap on the full-store turns 101-180, the places were at their cap on 86% of them)
+        const int32_t surplus_cap = IsStoreFull(counts.raw_stock, counts.raw_capacity)
+                                        ? INT32_MAX
+                                        : std::max(4, counts.raw_income / 4) + (high_stock ? counts.raw_stock / 50 : 0);
 
         if ((m_raw_surplus || high_stock) && m_surplus_places < surplus_cap) {
             ++m_surplus_places;
