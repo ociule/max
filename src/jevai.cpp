@@ -12147,8 +12147,9 @@ bool JevAi::CheckEndTurn() {
                 };
                 auto chosen_option = m_options.end();
 
-                // of a crew of two or more the first one builds the mine's Anti Aircraft before it lays connectors (the
-                // user, 2026-11-16: "engineer (one of two building connectors) builds AA")
+                // once planes were seen the first of a crew of two or more builds the mine's Anti Aircraft before it lays
+                // connectors (the user, 2026-11-16: "engineer (one of two building connectors) builds AA"); before
+                // that the line comes first (the user, 2026-12-01: "line first"; bundle 126)
                 const Point mine = line->mine;
                 const auto first = std::find_if(m_mine_crew.begin(), m_mine_crew.end(),
                                                 [mine](const auto& item) { return item.second == mine; });
@@ -12156,7 +12157,7 @@ bool JevAi::CheckEndTurn() {
                                                 [mine](const auto& item) { return item.second == mine; });
                 const std::vector<Point> uncovered = GetUncoveredRemoteMines();
 
-                if (crew >= 2 && first->first == m_unit->GetId() &&
+                if (m_enemy_air_seen && crew >= 2 && first->first == m_unit->GetId() &&
                     std::find(uncovered.begin(), uncovered.end(), mine) != uncovered.end()) {
                     for (auto option = m_options.begin(); option != m_options.end(); ++option) {
                         if (option->action == Action::BUILD && option->unit_type == ANTIAIR &&
