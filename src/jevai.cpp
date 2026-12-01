@@ -11341,6 +11341,64 @@ void JevAi::StartWait() {
     m_wait_tick = GameStats_TickCount;
 }
 
+bool JevAi::StepBack(UnitInfo* unit) {
+    // the cell with the least danger in reach, the nearest of them; only when it lowers the danger
+    const Point here(unit->grid_x, unit->grid_y);
+    const int32_t danger = GetDanger(unit, here, nullptr);
+
+    if (unit->speed == 0 || (unit->flags & STATIONARY) || danger == 0 || unit->GetUnitType() == SCANNER) {
+        return false;
+    }
+
+    ComputeReach(unit);
+
+    Point best = here;
+    int32_t best_danger = danger;
+    int32_t best_cost = INT32_MAX;
+
+    for (int32_t x = here.x - unit->speed; x <= here.x + unit->speed; ++x) {
+        for (int32_t y = here.y - unit->speed; y <= here.y + unit->speed; ++y) {
+            const Point cell(x, y);
+            const int32_t cost = JevAi_IsInsideMap(cell) ? GetReachCost(cell) : -1;
+
+            if (cost <= 0 || cost > unit->speed || IsFactoryExit(cell) ||
+                !Access_IsAccessible(unit->GetUnitType(), m_team, x, y, AccessModifier_SameClassBlocks)) {
+                continue;
+            }
+
+            const int32_t cell_danger = GetDanger(unit, cell, nullptr);
+
+            if (cell_danger < best_danger || (cell_danger == best_danger && cell != here && cost < best_cost && best != here)) {
+                best = cell;
+                best_danger = cell_danger;
+                best_cost = cost;
+            }
+        }
+    }
+
+    if (best == here) {
+        return false;
+    }
+
+    SDL_Log("Jev %s: %s at %s steps back to %s after firing, danger %d to %d.", GetTeamName(), JevAi_GetUnitName(unit).c_str(),
+            JevAi_FormatPoint(here).c_str(), JevAi_FormatPoint(best).c_str(), danger, best_danger);
+
+    unit->SetEnemy(nullptr);
+    unit->path = nullptr;
+    unit->move_to_grid_x = best.x;
+    unit->move_to_grid_y = best.y;
+
+    UnitsManager_SetNewOrder(unit, ORDER_MOVE, ORDER_STATE_INIT);
+
+    m_scripted = true;
+    m_last_action = Action::MOVE;
+    m_move_start = here;
+    ++m_turn_moves;
+    StartWait();
+
+    return true;
+}
+
 bool JevAi::HasUnitTimedOut() const {
     // counted time (test games): ticks, so a game does not depend on the machine's load
     return TickTimer_IsCounted() ? GameStats_TickCount - m_wait_tick >= 4800
@@ -11447,6 +11505,12 @@ bool JevAi::CheckEndTurn() {
                                         !UnitsManager_CombatEffectsActive;
 
             if (!is_idle && !is_attack_over && !HasUnitTimedOut()) {
+                return false;
+            }
+
+            // its movement left over takes it out of the reach of what it fired at (bundle 127; h1: 46% of the attacks that
+            // end like this have some left, 17% a cell with less danger)
+            if (is_attack_over && StepBack(&*m_unit)) {
                 return false;
             }
 

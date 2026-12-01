@@ -260,6 +260,8 @@ class JevAi final : public NoneAi {
     uint64_t m_wait_tick{0};
     void StartWait();
     bool HasUnitTimedOut() const;
+    /// After its last shot the unit moves to a cell with less danger, if its movement allows (bundle 127).
+    bool StepBack(UnitInfo* unit);
     int32_t m_unit_picks{0};
     int32_t m_request_id{0};
     int32_t m_turn_questions{0};
