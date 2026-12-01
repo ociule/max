@@ -4088,6 +4088,18 @@ bool JevAi::HasEnoughEcoSpheres(int32_t turns_left, int32_t& own_points, int32_t
                  CountPendingSites(GREENHSE) * std::max(0, turns_left - build_turns);
     target_points = 0;
 
+    // an Eco-sphere is lost with its points: from turn 100 on one counts as lost, and one more for each that was, up to three
+    // (bundle 137; 70 fresh games lost on points: "enough" on 71% of the turns 120-185 at a margin of 98, then 2.3 Eco-spheres
+    // lost a game from turn 140 on, 0.3 in the won games)
+    if (GameManager_TurnCounter >= 100 && working[m_team] > 0) {
+        const auto lost = m_lost_by_type.find(GREENHSE);
+        const int32_t at_risk =
+            std::min({1 + (lost != m_lost_by_type.end() ? lost->second : 0), 3, working[m_team]});
+
+        own_points -=
+            at_risk * (static_cast<int32_t>(UnitsManager_TeamInfo[m_team].team_points) / working[m_team] + turns_left);
+    }
+
     for (int32_t team = PLAYER_TEAM_RED; team < PLAYER_TEAM_MAX - 1; ++team) {
         if (team != m_team && UnitsManager_TeamInfo[team].team_type != TEAM_TYPE_NONE &&
             UnitsManager_TeamInfo[team].team_type != TEAM_TYPE_ELIMINATED) {
