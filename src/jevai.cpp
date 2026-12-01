@@ -11296,6 +11296,25 @@ bool JevAi::SetupStrategy() {
     const bool result = NoneAi::SetupStrategy();
 
     if (result) {
+        TeamMissionSupplies& supplies = UnitsManager_TeamMissionSupplies[m_team];
+
+        // a Surveyor in place of the Scanner the classic AI bought: the next one otherwise comes out of the Light Vehicle
+        // Plant around turn 45 (bundle 139; 96 seeds: the first usable raw patch found on turn 14.4 instead of 19.9, by
+        // turn 25 1.32 instead of 0.93 of them; wins 77 -> 78 of 120, not shown). Priced before the clan changes
+        for (uint32_t i = supplies.unit_count; i < supplies.units.GetCount(); ++i) {
+            if (*supplies.units[i] == SCANNER) {
+                const int32_t refund =
+                    Ai_GetNormalRateBuildCost(SCANNER, m_team) - Ai_GetNormalRateBuildCost(SURVEYOR, m_team);
+
+                if (refund >= 0 && Builder_IsBuildable(m_team, SURVEYOR)) {
+                    *supplies.units[i] = SURVEYOR;
+                    supplies.team_gold += refund;
+                }
+
+                break;
+            }
+        }
+
         // the 7 Knights, better defense, whatever the strategy (bundle 54): Missile Launchers +1 range and +2 attack,
         // Anti Aircraft +1 range and +2 attack (14 a hit on a 4-armor plane, two shots kill an 18-hit one), Gun Turrets
         // +4 attack +2 armor +4 hits, Radars +2 scan. Jev plays a defense ring; the classic AI's pick follows its own
@@ -11310,7 +11329,6 @@ bool JevAi::SetupStrategy() {
         static const char* const strategy_names[AI_STRATEGY_MAX] = {
             "random", "defensive", "missiles", "air", "sea", "scout horde", "tank horde", "fast attack",
             "combined arms", "espionage"};
-        const TeamMissionSupplies& supplies = UnitsManager_TeamMissionSupplies[m_team];
         const int32_t strategy = AiPlayer_Teams[m_team].GetStrategy();
         std::string loadout;
         std::string bought;
