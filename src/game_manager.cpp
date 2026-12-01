@@ -5086,7 +5086,26 @@ void GameManager_ProcessTeamMissionSupplyUnits(uint16_t team) {
 bool GameManager_SyncTurnTimer() {
     bool result;
 
-    if (Remote_UpdatePauseTimer) {
+    if (Remote_UpdatePauseTimer && TickTimer_IsCounted()) {
+        // counted time (test games): the turn ends after reminders and ticks instead of seconds, so a game does not depend
+        // on the machine's load; 99.9% of the classic AI's turns take at most 971 ticks and 20623 reminders, the ones the
+        // clock ended had 201163 reminders or more. Its reminders in another team's turn do not end that turn.
+        constexpr uint64_t turn_reminders = 200000;
+        constexpr uint64_t turn_ticks = 20000;
+
+        if ((GameStats_Turn.reminders >= turn_reminders && AiController_IsClassic(GameManager_ActiveTurnTeam)) ||
+            GameStats_Turn.ticks >= turn_ticks) {
+            ++GameStats_Turn.end_turn_by_timer;
+            GameManager_UpdateTurnTimer(false, 0);
+            GameManager_RequestMenuExit = true;
+
+            result = true;
+
+        } else {
+            result = false;
+        }
+
+    } else if (Remote_UpdatePauseTimer) {
         uint64_t time_stamp;
         int32_t seconds_elapsed;
 
