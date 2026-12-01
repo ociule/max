@@ -57,6 +57,11 @@ using json = nlohmann::ordered_json;
 /// Jev questions asked for one unit in one turn at most.
 static constexpr int32_t JevAi_MaxPicksPerUnit = 4;
 
+/// The stock from which open places of the Defend group are filled without a question, and from which an idle Heavy Vehicle
+/// Plant opens one (bundle 133).
+static constexpr int32_t JevAi_PlaceScriptStock = 80;
+static constexpr int32_t JevAi_IdlePlantStock = 60;
+
 /// Jev questions asked in one turn at most, for the whole team.
 static constexpr int32_t JevAi_MaxQuestionsPerTurn = 80;
 
@@ -3655,6 +3660,25 @@ bool JevAi::FactoriesBusy() const {
     return factories > 0;
 }
 
+int32_t JevAi::CountIdleHeavyPlants() const {
+    int32_t idle = 0;
+
+    for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
+         ++it) {
+        idle += (*it).team == m_team && (*it).hits > 0 && (*it).GetUnitType() == LANDPLT &&
+                (*it).GetOrder() == ORDER_AWAIT;
+    }
+
+    return idle;
+}
+
+int32_t JevAi::GetOpenDefendPlaces() const {
+    int32_t anti_air = 0;
+    const int32_t combat = CountDefenders(&anti_air) - anti_air;
+
+    return m_defend_size + m_surplus_places - combat - CountInProduction(true, false, false);
+}
+
 bool JevAi::IsStoreFull(int32_t raw_stock, int32_t raw_capacity) {
     // 90% of a store of at least 200: a full store cannot rise, so HasRawSurplus never sees it
     return raw_stock >= 200 && raw_stock * 10 >= raw_capacity * 9;
@@ -5734,7 +5758,8 @@ void JevAi::AddProduceOptions(UnitInfo* factory) {
             }
 
             // a high stock fills the open places, the surplus ones included (bundle 114)
-            if (script.empty() && materials.raw >= 200 && outlook.now.limit != "raw" &&
+            // from 80 since bundle 133
+            if (script.empty() && materials.raw >= JevAi_PlaceScriptStock && outlook.now.limit != "raw" &&
                 unit_type == (is_long_range ? MISSLLCH : TANK)) {
                 script = "raw materials pile up: the Defend group has an open place";
             }
@@ -10839,6 +10864,16 @@ void JevAi::BeginTurn() {
                     "unit%s.",
                     GetTeamName(), counts.raw_stock, m_raw_history.empty() ? 0 : m_raw_history.front(),
                     m_surplus_places, m_surplus_places == 1 ? "" : "s");
+
+        } else if (int32_t idle_plants = CountIdleHeavyPlants();
+                   idle_plants > 0 && counts.raw_stock >= JevAi_IdlePlantStock && outlook.now.limit != "raw" &&
+                   GetOpenDefendPlaces() <= 0) {
+            // a Heavy Vehicle Plant without work while raw materials lie in store: a place for what it can build, whatever
+            // the income says (bundle 133; b129: 1.1 of 4.4 plants idle a turn, no open place for half of them)
+            m_surplus_places += std::min(idle_plants, 2);
+
+            SDL_Log("Jev %s: %d Heavy Vehicle Plants stand idle (%d stored): the Defend group takes %d more units.",
+                    GetTeamName(), idle_plants, counts.raw_stock, m_surplus_places);
 
         } else if (!m_raw_surplus && counts.raw_stock < 20 && m_surplus_places > 0) {
             --m_surplus_places;

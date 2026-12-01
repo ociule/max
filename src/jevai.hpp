@@ -339,6 +339,10 @@ class JevAi final : public NoneAi {
     void AdjustFactorySpeed(int32_t raw_stock);
     /// The base's raw materials fill at least 90% of a store of 200 or more (bundle 128).
     static bool IsStoreFull(int32_t raw_stock, int32_t raw_capacity);
+    /// Heavy Vehicle Plants with nothing to build (bundle 133).
+    int32_t CountIdleHeavyPlants() const;
+    /// Places of the Defend group still to fill, production included.
+    int32_t GetOpenDefendPlaces() const;
     /// Every Heavy Vehicle Plant produces, none idle or waiting.
     bool FactoriesBusy() const;
     /// Mobile units lost this game by type: replacements of units that keep dying stop being scripted or offered.
