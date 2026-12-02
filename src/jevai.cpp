@@ -1413,6 +1413,13 @@ int32_t JevAi::GetMineLinkLength(Point site) const {
     return raw >= 12 ? 28 : raw >= 10 ? 18 : raw >= 6 ? 14 : 6;
 }
 
+bool JevAi::IsFirstStorageDue(int32_t raw_capacity) const {
+    // up to 50: a second mine joined to the base early adds its 25 (bundle 141; 15 of 26 firing seeds had no Storage Unit
+    // before the mine was joined)
+    return raw_capacity <= 50 && GameManager_TurnCounter <= 20 &&
+           CountOwnUnits(ADUMP) + CountPendingSites(ADUMP) == 0;
+}
+
 bool JevAi::IsRichestConstructor(const UnitInfo* builder) const {
     // no other Constructor of the team carries more raw materials (ties: each one counts as the richest)
     for (auto it = UnitsManager_MobileLandSeaUnits.Begin(), it_end = UnitsManager_MobileLandSeaUnits.End(); it != it_end;
@@ -4786,7 +4793,11 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
             // raw materials mined while the base storage is full are lost
             // two until the first factory stands (the user, 2026-11-16: "that's a lot of storage units, aren't 2
             // enough?"; je33-200: 3 to 4 by turn 18, world 0 seed 42 held 40 raw of 175 at turn 15)
-            if (base_capacity.raw == 0 || base_stock.raw * 5 < base_capacity.raw * 4 ||
+            // the first one whatever the stock (bundle 140): the store holds 25 raw and fills between the Engineers'
+            // loads; 120 games: 88 to 100 raw lost on turns 3-18, a Storage Unit by turn 19 in half of them, and the
+            // Constructor left for the second mine with 25 raw, 13 turns from its order to the mine instead of 5
+            if (base_capacity.raw == 0 || (!(builder->GetUnitType() == ENGINEER && IsFirstStorageDue(base_capacity.raw)) &&
+                 (base_stock.raw * 5 < base_capacity.raw * 4 ||
                 (factories == 0 && CountOwnUnits(ADUMP) + CountPendingSites(ADUMP) >= 2) ||
                 // no Storage Unit while a plant is due: the stock pays for the plant (Fable's advice: 7 Storage Units
                 // on turns 55 to 105 in je35 world 9 seed 209 while one plant stood and 450-550 raw were stored)
@@ -4794,7 +4805,7 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                 // 30 turn starts, the mine idle; the classic AI builds 2 Storage Units on turn 3-4)
                 ((heavy_plant_wanted || light_plant_due || extra_factory_due) &&
                  !(base_capacity.raw <= 50 && base_stock.raw >= base_capacity.raw && GameManager_TurnCounter >= 10 &&
-                   CountOwnUnits(ADUMP) + CountPendingSites(ADUMP) == 0)) ||
+                   CountOwnUnits(ADUMP) + CountPendingSites(ADUMP) == 0)))) ||
                 !FindBuildSite(builder, unit_type, found_site)) {
                 continue;
             }
@@ -5432,6 +5443,16 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                         "turn.",
                         GetTeamName(), JevAi_FormatPoint(Point(builder->grid_x, builder->grid_y)).c_str(), mining.raw);
             }
+        }
+    }
+
+    if (builder->GetUnitType() == ENGINEER && IsFirstStorageDue(base_capacity.raw)) {
+        const auto storage = std::find_if(m_options.begin(), m_options.end(), [](const Option& option) {
+            return option.action == Action::BUILD && option.unit_type == ADUMP && !option.script.empty();
+        });
+
+        if (storage != m_options.end()) {
+            std::rotate(m_options.begin(), storage, storage + 1);
         }
     }
 
@@ -12300,6 +12321,35 @@ bool JevAi::CheckEndTurn() {
 
                 if (idle != m_idle_builders.end() && idle->second == signature) {
                     FinishUnit();
+
+                    return true;
+                }
+            }
+
+            // the first armed building and the first Storage Unit before the mine's line and the power: the crew otherwise
+            // lays connectors on turns 3-14 (bundle 141; 91 connector choices against 11, the first Gun Turret 4.7 turns
+            // later), and the Power Generators of turn 1 take the Engineers for 4 turns while the store is full (bundle 142;
+            // the Storage Unit ordered on turn 5 or 9, most raw lost on turns 4-11; the Heavy Vehicle Plant needs power
+            // only when it stands, turn 19)
+            if (m_unit->GetUnitType() == ENGINEER) {
+                Cargo stock;
+                Cargo capacity;
+
+                if (Complex* base = GetEconomyComplex()) {
+                    base->GetCargoInfo(stock, capacity);
+                }
+
+                const bool storage_due = capacity.raw > 0 && IsFirstStorageDue(capacity.raw);
+                const auto first = std::find_if(m_options.begin(), m_options.end(), [storage_due](const Option& option) {
+                    return option.action == Action::BUILD &&
+                           (option.script == "one armed building keeps the team in the game" ||
+                            (storage_due && option.unit_type == ADUMP));
+                });
+
+                if (first != m_options.end()) {
+                    const Option chosen = *first;
+
+                    ApplyScripted(chosen, chosen.script.c_str());
 
                     return true;
                 }

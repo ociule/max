@@ -507,6 +507,8 @@ class JevAi final : public NoneAi {
     int32_t CountFreeEngineers(const UnitInfo* except) const;
     std::vector<Point> FindDefenseSites(UnitInfo* builder, ResourceID unit_type) const;
     int32_t GetMineLinkLength(Point site) const;
+    /// The base's first Storage Unit, on the bare mine's 25 raw (bundle 140).
+    bool IsFirstStorageDue(int32_t raw_capacity) const;
     bool IsRichestConstructor(const UnitInfo* builder) const;
     std::vector<Point> GetUncoveredRemoteMines() const;
     std::vector<Point> FindRemoteMineAirSites(UnitInfo* builder) const;
