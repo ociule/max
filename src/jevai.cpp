@@ -3647,7 +3647,10 @@ void JevAi::BalanceEconomy() {
 bool JevAi::FactoriesBusy() const {
     // every Heavy Vehicle Plant produces: none idle, waiting to release a unit or halted. The Light Vehicle Plant makes
     // no combat units and often has nothing to make (mock m-b12-w9: it chose nothing while 700 raw materials piled up).
+    // From 4 plants on, one may rest between jobs (bundle 147; lh142: with 200+ raw stored after turn 120 the plants
+    // produced 84% of the time, yet one of about 7 was between jobs on 625 of 651 turns, so no plant was added)
     int32_t factories = 0;
+    int32_t resting = 0;
 
     for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
          ++it) {
@@ -3660,11 +3663,11 @@ bool JevAi::FactoriesBusy() const {
         if ((*it).GetOrder() != ORDER_BUILD || (*it).GetBuildList().GetCount() == 0 ||
             (*it).GetOrderState() == ORDER_STATE_UNIT_READY || (*it).GetOrderState() == ORDER_STATE_BUILD_CANCEL ||
             (*it).GetOrderState() == ORDER_STATE_BUILD_ABORT) {
-            return false;
+            ++resting;
         }
     }
 
-    return factories > 0;
+    return factories > 0 && resting <= (factories >= 4 ? 1 : 0);
 }
 
 int32_t JevAi::CountIdleHeavyPlants() const {
