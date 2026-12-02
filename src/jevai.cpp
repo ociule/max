@@ -5535,7 +5535,20 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
 
         mines_wait |= std::any_of(m_links.begin(), m_links.end(), [](const Link& link) { return link.unit_type == MININGST; });
 
-        const bool essential_script = std::any_of(m_options.begin(), m_options.end(), [](const Option& option) {
+        // the second mine comes before the Light Vehicle Plant when a usable site is offered: at 60 raw stored the surplus
+        // scripts the plant, and the mine Constructor built it and a Habitat first (bundle 141; 7 turns from the Heavy
+        // Vehicle Plant to the mine's order instead of 1)
+        const bool second_mine_open =
+            CountOwnUnits(MININGST) + CountPendingSites(MININGST) <= 1 && HasOrBuilds(LANDPLT) &&
+            std::any_of(m_options.begin(), m_options.end(), [](const Option& option) {
+                return option.action == Action::BUILD && option.unit_type == MININGST &&
+                       option.data.contains("resources") && option.data["resources"].value("raw", 0) >= 8;
+            });
+        const bool essential_script = std::any_of(m_options.begin(), m_options.end(), [second_mine_open](const Option& option) {
+            if (second_mine_open && option.script == "the base needs a Light Vehicle Plant") {
+                return false;
+            }
+
             return option.script == "the base needs power" || option.script == "the base needs fuel" ||
                    option.script == "the factories lack power" ||
                    option.script == "the base needs a Heavy Vehicle Plant" ||
