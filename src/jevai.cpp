@@ -4592,6 +4592,10 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
           FactoriesBusy()) ||
          (IsStoreFull(counts.raw_stock, counts.raw_capacity) && heavy_plants > 0 && heavy_plants < 10 &&
           FactoriesBusy()) ||
+         // 300 raw materials stored while the plants work (bundle 149b; lg142: after turn 120, 200+ was stored on 651 of 2505
+         // turns and a plant was due on 124 of them, the surplus flag and a full store missing on about 200); from 300, as the
+         // Eco-spheres take what is stored from 200 first (149, at 200: Eco-spheres -1.0, points -24 a game)
+         (counts.raw_stock >= 300 && heavy_plants > 0 && heavy_plants < 10 && FactoriesBusy()) ||
          income_factory_due) &&
         outlook.now.limit != "fuel" &&
         // bundle 64: not a factory the power cannot run (fm74x3norm-200 w3 s7: 4 Heavy Vehicle Plants and a Light
@@ -4662,7 +4666,10 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
         } else if (JevAi_IsFactory(unit_type)) {
             // 4 of each; up to 10 Heavy Vehicle Plants while the store is full (bundle 129; h1: exactly 4 on 89% of the
             // full-store turns 101-180, with raw materials for 7)
-            const int32_t most = unit_type == LANDPLT && IsStoreFull(counts.raw_stock, counts.raw_capacity) ? 10 : 4;
+            // also while 300 are stored (bundle 149b: with 200+ stored and the store not full, a fifth was never offered)
+            const int32_t most =
+                unit_type == LANDPLT && (IsStoreFull(counts.raw_stock, counts.raw_capacity) || counts.raw_stock >= 300) ? 10
+                                                                                                                         : 4;
 
             if ((unit_type != LIGHTPLT && unit_type != LANDPLT) || CountOwnUnits(unit_type) >= most) {
                 continue;
