@@ -10760,6 +10760,7 @@ void JevAi::BeginTurn() {
         m_survey_attempt_turns.clear();
         m_survey_trail.clear();
         m_survey_center = Point(-1, -1);
+        m_mine_first = false;
         m_mine_saving_turn = -100;
         m_enemy_long_range_seen = false;
         m_lost.clear();
@@ -12119,7 +12120,8 @@ bool JevAi::CheckEndTurn() {
                 // first, which mines 8 a turn from turn 1 with room for 25 (20 turns -> 15, 16 -> 9 for some clans;
                 // the user, 2026-11-16: "4x 15 turns needs 60 raw for a heavy plant"; je33-200: 44 to 72 raw lost by
                 // turn 15 while the Constructor built at x1 from its 40); 5 turns at most
-                if (m_unit->GetUnitType() == CONSTRCT && !HasOrBuilds(LANDPLT) && GameManager_TurnCounter <= 5 &&
+                if (m_unit->GetUnitType() == CONSTRCT && !HasOrBuilds(LANDPLT) &&
+                    (GameManager_TurnCounter <= 5 || (m_mine_first && GameManager_TurnCounter <= 25)) &&
                     IsRichestConstructor(&*m_unit) &&
                     m_unit->storage < m_unit->GetBaseValues()->GetAttribute(ATTRIB_STORAGE)) {
                     m_options.erase(std::remove_if(m_options.begin(), m_options.end(),
@@ -12141,6 +12143,37 @@ bool JevAi::CheckEndTurn() {
 
                     } else {
                         plant_topup_waits = true;
+                    }
+                }
+
+                // the second mine before the Heavy Vehicle Plant when a rich patch is already known near the base and
+                // the full load pays its fast order (the user, 2026-11-03: "a second mine by turn 10"; bundle 140):
+                // 5 turns and 56 raw materials; the plant is loaded for again after it
+                if (m_unit->GetUnitType() == CONSTRCT && !HasOrBuilds(LANDPLT) && !m_mine_first &&
+                    GameManager_TurnCounter <= 6 && IsRichestConstructor(&*m_unit) && CountOwnUnits(MININGST) <= 1 &&
+                    !IsEarlyRush() && std::none_of(m_sites.begin(), m_sites.end(), [](const Site& pending) {
+                        return pending.unit_type == MININGST;
+                    })) {
+                    Point base_center;
+                    int32_t base_extent = 0;
+                    const bool have_base = GetBaseCenter(base_center, base_extent) || GetBasePosition(base_center);
+
+                    const auto mine = std::find_if(m_options.begin(), m_options.end(), [&](const Option& option) {
+                        return option.action == Action::BUILD && option.unit_type == MININGST &&
+                               option.build_rate == 4 && option.data.contains("resources") &&
+                               option.data["resources"].value("raw", 0) >= 8 && have_base &&
+                               JevAi_GetDistance(base_center, option.destination) <= base_extent + 12 &&
+                               !InMobileThreatReach(&*m_unit, option.destination);
+                    });
+
+                    if (mine != m_options.end()) {
+                        for (Option& option : m_options) {
+                            option.script.clear();
+                        }
+
+                        mine->script = "a rich patch is known: the second mine comes before the Heavy Vehicle Plant";
+                        std::rotate(m_options.begin(), mine, mine + 1);
+                        m_mine_first = true;
                     }
                 }
 

@@ -199,6 +199,8 @@ class JevAi final : public NoneAi {
     uint32_t m_raid_spotter{0};
     /// The Constructor that builds nothing but mines while a site is known (the user, 2026-11-16: mine-first).
     uint32_t m_mine_constructor{0};
+    /// The second mine was ordered before the Heavy Vehicle Plant (bundle 140).
+    bool m_mine_first{false};
     /// Bundle 55: two Engineers that build only Missile Launchers while launchers are wanted.
     std::vector<uint32_t> m_launcher_engineers;
     /// The line crew of each new mine: Engineer (UnitInfo::GetId()) and the mine whose connectors it lays until they all
