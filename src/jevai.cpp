@@ -4742,10 +4742,17 @@ void JevAi::AddBuildOptions(UnitInfo* builder) {
                     SDL_Log("Jev %s: Eco-sphere target: %d stand or are ordered, %d points expected, target %d, %d open "
                             "places, %d raw materials: %s.",
                             GetTeamName(), eco_spheres, own_points, target_points, open_places, base_stock.raw,
-                            holds ? "enough" : base_stock.raw < 60 ? "short, low stock" : "one more");
+                            holds && base_stock.raw < 200 ? "enough"
+                            : holds                       ? "enough, but 200 stored: one more"
+                            : base_stock.raw < 60         ? "short, low stock"
+                                                          : "one more");
                 }
 
-                if (eco_spheres >= JevAi_EcoSpheresBeforeArmy && (holds || base_stock.raw < 60)) {
+                // enough holds one back only while the raw materials are needed elsewhere: 200 stored buy nothing (bundle
+                // 148; 480 games, turns 101-180: "enough" with 200+ stored on 18.7 turns a game; bundle 147b turned such raw
+                // into army: worth up, points not)
+                if (eco_spheres >= JevAi_EcoSpheresBeforeArmy &&
+                    ((holds && base_stock.raw < 200) || base_stock.raw < 60)) {
                     continue;
                 }
             }
