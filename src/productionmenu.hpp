@@ -25,4 +25,10 @@
 /// Lists all factories of the player and what they are doing, those that need attention first.
 void ProductionMenu_Menu();
 
+/// Starts the choice of a destination on the map, if the player left the list for that.
+void ProductionMenu_StartPicking();
+
+/// The player has left the list to choose a destination and is done with it, the list opens again.
+bool ProductionMenu_IsReturnDue();
+
 #endif /* PRODUCTIONMENU_HPP */
