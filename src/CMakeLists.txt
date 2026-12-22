@@ -71,6 +71,7 @@ set(LOCAL_GAME_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/allocmenu.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/repairshopmenu.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/reportmenu.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/productionmenu.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/unitstats.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/unittypeselector.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/upgradecontrol.cpp
