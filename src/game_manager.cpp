@@ -3920,6 +3920,7 @@ void GameManager_OpenProductionMenu() {
     ProductionMenu_Menu();
     Text_SetFont(GNW_TEXT_FONT_5);
     GameManager_EnableMainMenu(&*GameManager_SelectedUnit);
+    ProductionMenu_StartPicking();
 }
 
 void GameManager_MenuClickStatusButton(bool rest_state) {
@@ -5640,6 +5641,9 @@ void GameManager_ProcessKey() {
             } else if (GameManager_PopupButtons.popup_count) {
                 GameManager_DeinitPopupButtons(false);
 
+            } else if (GameManager_SelectedUnit != nullptr && FactoryExit_IsPicking(&*GameManager_SelectedUnit)) {
+                FactoryExit_TogglePicking(&*GameManager_SelectedUnit);
+
             } else if (MessageManager_MessageBox_IsActive) {
                 MessageManager_ClearMessageBox();
 
@@ -6541,6 +6545,10 @@ void GameManager_ProcessInput() {
     WindowInfo* window;
     uint8_t window_index;
     uint8_t window_cursor;
+
+    if (ProductionMenu_IsReturnDue()) {
+        GameManager_OpenProductionMenu();
+    }
 
     GameManager_ProcessKey();
 

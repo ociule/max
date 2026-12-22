@@ -77,10 +77,20 @@ enum ProductionMenuResult {
     PRODUCTION_MENU_CLOSE,
     PRODUCTION_MENU_GO_TO,
     PRODUCTION_MENU_BUILD,
+    PRODUCTION_MENU_PICK,
 };
 
 /* Where the list was when it was last closed. */
 static int32_t ProductionMenu_FirstRow;
+
+/* The factory whose destination the player chooses on the map before the list opens again. The rest is what was selected
+ * and in view before.
+ */
+static struct {
+    SmartPointer<UnitInfo> factory;
+    SmartPointer<UnitInfo> old_unit;
+    Point old_view;
+} ProductionMenu_Pick;
 
 class ProductionMenu : public Window {
     std::vector<FactoryRow> rows;
@@ -94,6 +104,7 @@ class ProductionMenu : public Window {
     Image* summary_background;
     Button* button_up;
     Button* button_down;
+    Button* button_exit;
     Button* button_build;
     Button* button_done;
 
@@ -104,6 +115,7 @@ class ProductionMenu : public Window {
     void Scroll(int32_t first);
     void Click(Point point);
     void RequestBuild();
+    void RequestPick();
 
 public:
     explicit ProductionMenu(UnitInfo* selected);
@@ -230,7 +242,7 @@ ProductionMenu::ProductionMenu(UnitInfo* selected)
     list_background = new (std::nothrow) Image(20, 17, 459, 448);
     list_background->Copy(&window);
 
-    summary_background = new (std::nothrow) Image(492, 60, 140, 300);
+    summary_background = new (std::nothrow) Image(492, 60, 140, 270);
     summary_background->Copy(&window);
 
     rows_per_page = (list_background->GetHeight() - ProductionMenu_HeaderHeight) / ProductionMenu_RowHeight;
@@ -250,6 +262,13 @@ ProductionMenu::ProductionMenu(UnitInfo* selected)
     button_down->SetRFunc(&ProductionMenu_OnClick_Down, reinterpret_cast<intptr_t>(this));
     button_down->SetSfx(MBUTT0);
     button_down->RegisterButton(window.id);
+
+    button_exit = new (std::nothrow) Button(DPTMNUUP, DPTMNUDN, 509, 340);
+    button_exit->Copy(window.id);
+    button_exit->SetCaption("Exit to", &bounds);
+    button_exit->SetRValue(GNW_KB_KEY_E);
+    button_exit->SetSfx(MBUTT0);
+    button_exit->RegisterButton(window.id);
 
     button_build = new (std::nothrow) Button(DPTMNUUP, DPTMNUDN, 509, 369);
     button_build->Copy(window.id);
@@ -278,6 +297,7 @@ ProductionMenu::~ProductionMenu() {
     delete summary_background;
     delete button_up;
     delete button_down;
+    delete button_exit;
     delete button_build;
     delete button_done;
 }
@@ -369,7 +389,7 @@ void ProductionMenu::DrawSummary(WindowInfo* window) {
         }
     }
 
-    Text_TextBox(window->buffer, window->width, note, text_ulx, summary_background->GetULY() + 220, 128, 60,
+    Text_TextBox(window->buffer, window->width, note, text_ulx, summary_background->GetULY() + 200, 128, 60,
                  ProductionMenu_TextColor);
 }
 
@@ -473,6 +493,26 @@ void ProductionMenu::RequestBuild() {
     Draw();
 }
 
+void ProductionMenu::RequestPick() {
+    const int32_t index = GetSelectedRow();
+
+    if (index < 0) {
+        note = "Select a factory first.";
+
+    } else if (!FactoryExit_IsSupported(rows[index].factory.Get())) {
+        note = "Not available in network games.";
+
+    } else if (rows[index].status == FACTORY_STATUS_DISABLED) {
+        note = "The factory is disabled.";
+
+    } else {
+        result = PRODUCTION_MENU_PICK;
+        return;
+    }
+
+    Draw();
+}
+
 ProductionMenuResult ProductionMenu::Run() {
     if (Remote_IsNetworkGame) {
         GameManager_ProcessState(false);
@@ -517,6 +557,11 @@ ProductionMenuResult ProductionMenu::Run() {
             case GNW_KB_KEY_B:
             case GNW_KB_KEY_SHIFT_B: {
                 RequestBuild();
+            } break;
+
+            case GNW_KB_KEY_E:
+            case GNW_KB_KEY_SHIFT_E: {
+                RequestPick();
             } break;
 
             case GNW_KB_KEY_TAB:
@@ -593,6 +638,16 @@ void ProductionMenu_Menu() {
     SmartPointer<UnitInfo> selected(old_unit);
     int32_t next_row = -1;
 
+    if (ProductionMenu_Pick.factory != nullptr) {
+        // back from the map
+        old_unit = ProductionMenu_Pick.old_unit;
+        selected = ProductionMenu_Pick.factory;
+        GameManager_UpdateMainMapView(MAP_VIEW_CENTER, ProductionMenu_Pick.old_view.x, ProductionMenu_Pick.old_view.y);
+
+        ProductionMenu_Pick.factory = nullptr;
+        ProductionMenu_Pick.old_unit = nullptr;
+    }
+
     for (;;) {
         ProductionMenuResult result;
         int32_t row;
@@ -614,7 +669,13 @@ void ProductionMenu_Menu() {
                 continue;
             }
 
-        } else if (result == PRODUCTION_MENU_GO_TO) {
+        } else if (result == PRODUCTION_MENU_GO_TO || result == PRODUCTION_MENU_PICK) {
+            if (result == PRODUCTION_MENU_PICK) {
+                ProductionMenu_Pick.factory = selected;
+                ProductionMenu_Pick.old_unit = old_unit;
+                ProductionMenu_Pick.old_view = GameManager_MapViewCenter;
+            }
+
             GameManager_MenuUnitSelect(selected.Get());
             GameManager_UpdateMainMapView(MAP_VIEW_CENTER, selected->grid_x, selected->grid_y);
 
@@ -630,4 +691,27 @@ void ProductionMenu_Menu() {
 
         GameManager_MenuUnitSelect(is_lost ? nullptr : old_unit.Get());
     }
+}
+
+void ProductionMenu_StartPicking() {
+    if (ProductionMenu_Pick.factory != nullptr) {
+        FactoryExit_TogglePicking(ProductionMenu_Pick.factory.Get());
+    }
+}
+
+bool ProductionMenu_IsReturnDue() {
+    if (ProductionMenu_Pick.factory == nullptr) {
+        return false;
+    }
+
+    if (GameManager_SelectedUnit != ProductionMenu_Pick.factory || GameManager_GameState != GAME_STATE_8_IN_GAME ||
+        GameManager_RequestMenuExit) {
+        // the player went on with something else, or the turn is over
+        ProductionMenu_Pick.factory = nullptr;
+        ProductionMenu_Pick.old_unit = nullptr;
+
+        return false;
+    }
+
+    return !FactoryExit_IsPicking(ProductionMenu_Pick.factory.Get());
 }

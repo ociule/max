@@ -30,7 +30,7 @@ The `prod` branch of this fork is upstream M.A.X. Port plus the changes below. E
 - Select a factory and press **E** or **4**, or choose **Exit to** in its menu. This also works while the factory is building or a finished unit waits inside.
 - Click the destination on the map, or right-click it on the minimap. Click the factory itself to remove its destination. Press **E** again, or right-click on the map, to leave things as they are.
 - If the square is taken or cannot be reached, a unit goes to the nearest free square it can reach. If it cannot leave the factory, it waits inside and leaves later.
-- A unit that runs out of speed keeps its path. Press **Done** in its menu to send it on in the next turn.
+- A unit that runs out of speed keeps its path. It goes on by itself when you end the next turn. Press **Done** in its menu to send it on earlier.
 - The destination is saved with the game. It is not available in network games.
 
 **Production overview** (`production_overview`). One screen with all your factories: what each one builds, the turns left, its queue and its destination.
@@ -38,6 +38,7 @@ The `prod` branch of this fork is upstream M.A.X. Port plus the changes below. E
 - Press **Tab** to open and close it. Factories that need you come first: a finished unit waits inside, idle, stopped or paused.
 - Choose a factory with a click or the arrow keys. Click it again or press **Enter** to go there.
 - Press **B** or **Build** for its build menu. After an order the list goes on to the next factory. If you cancel, a factory that was building carries on.
+- Press **E** or **Exit to** to choose its destination on the map. The list comes back when you have chosen, or press **Esc** to leave things as they are.
 
 **Build menu hotkeys** (`build_hotkeys`). Press **B** to open the build menu, then the initials of the item, then **Enter**: **C** for Connector, **P G** for Power Generator. **1**, **2** and **3** choose the build speed.
 
@@ -49,5 +50,5 @@ The `prod` branch of this fork is upstream M.A.X. Port plus the changes below. E
 
 - `missile_load_fix`: a game saved while a missile was in flight no longer hangs after loading.
 - `stale_map_cells`: squares blocked by units that are not there are freed when a save is loaded.
-- `save_v71_compat`: saves of earlier V71 and V72 builds load. New saves are V73.
+- `save_v71_compat`: saves of earlier V71 and V72 builds load, except scenario saves from before the V72 builds. New saves are V73.
 - `macos_native`: runs natively on macOS.
