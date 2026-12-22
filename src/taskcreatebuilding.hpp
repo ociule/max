@@ -34,11 +34,17 @@ class TaskCreateBuilding : public TaskCreate {
     uint8_t op_state;
     SmartPointer<Zone> zone;
     bool needs_water_platforms;
+    bool boardwalk;
+    Point rubble_wait_site;
+    int32_t rubble_wait_turn;
+    int32_t move_blocked_turn;
     SmartList<Task> tasks;
 
+    bool IsWantedByParent();
     void RequestBuilder();
     void AbandonSite();
     bool BuildRoad();
+    void ClearSite();
     void BeginBuilding();
     void Abort();
     void Finish();

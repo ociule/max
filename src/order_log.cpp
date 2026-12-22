@@ -59,7 +59,9 @@
  * H turn order0 state0 order1 state1 writer count
  *                                      transitions since the previous H block, movement steps included
  * A tick kind baseline id a b          an anomaly, reported once per kind and unit, followed by U and R records
- * U id type team grid_x grid_y order state prior_order prior_state parent hits storage pins in_transit flags
+ * U id type team grid_x grid_y order state prior_order prior_state parent hits storage pins in_transit flags x y
+ *   angle moved last_target_x last_target_y
+ *                                      x y is the pixel position, last_target the target cell of the last step
  * R id tick order0 state0 order1 state1 writer
  *                                      the last transitions of a unit, oldest first
  *
@@ -105,13 +107,15 @@ enum OrderLogAnomaly : uint8_t {
     ORDER_LOG_HELD_ON_MAP,
     ORDER_LOG_AIR_STACK,
     ORDER_LOG_LISTED_TWICE,
+    ORDER_LOG_UNLISTED_STEP,
+    ORDER_LOG_BUILD_IN_STEP,
 };
 
 static const char* const OrderLog_AnomalyNames[] = {
     "STALL",           "QUEUE_STALL",     "STORAGE",      "ORPHAN_HELD",   "ORPHAN_ENTERING",    "ORPHAN_LANDING",
     "ORPHAN_UTILITY",  "DANGLING_TARGET", "TARGET_MOVED", "TARGET_STORED", "DANGLING_PASSENGER", "PASSENGER_MOVED",
     "DANGLING_CLIENT", "PIN_NEGATIVE",    "PIN_STALE",    "ZOMBIE",        "DEAD_ACTIVE",        "GHOST_DEAD",
-    "GHOST_CELL",      "HELD_ON_MAP",     "AIR_STACK",    "LISTED_TWICE",
+    "GHOST_CELL",      "HELD_ON_MAP",     "AIR_STACK",    "LISTED_TWICE",  "UNLISTED_STEP",      "BUILD_IN_STEP",
 };
 
 static const char* const OrderLog_AnomalyHelp[] = {
@@ -137,10 +141,12 @@ static const char* const OrderLog_AnomalyHelp[] = {
     "unit stored in a container is still in the map hash, a b = cell",
     "aircraft at rest shares its cell with another one, a b = cell",
     "unit is listed a second time, a = list of the first entry, b = list of the second entry",
+    "unit in a step is missing from the map hash of its own cell, a b = cell",
+    "unit given a build order in a step, a = order, b = state",
 };
 
-static_assert(std::size(OrderLog_AnomalyNames) == ORDER_LOG_LISTED_TWICE + 1);
-static_assert(std::size(OrderLog_AnomalyHelp) == ORDER_LOG_LISTED_TWICE + 1);
+static_assert(std::size(OrderLog_AnomalyNames) == ORDER_LOG_BUILD_IN_STEP + 1);
+static_assert(std::size(OrderLog_AnomalyHelp) == ORDER_LOG_BUILD_IN_STEP + 1);
 
 static const char* const OrderLog_OrderNames[] = {
     "AWAIT",
@@ -251,6 +257,9 @@ struct OrderLogShadow {
     uint32_t turn_lines;
     uintptr_t writer;
     uint32_t step_count;
+    int16_t grid_x;
+    int16_t grid_y;
+    bool in_transit;
     OrderLogStep steps[ORDER_LOG_HISTORY_DEPTH];
 };
 
@@ -366,7 +375,7 @@ static bool OrderLog_Open() noexcept {
     OrderLog_Line(false, "# A tick kind baseline id a b\n");
     OrderLog_Line(false,
                   "# U id type team grid_x grid_y order state prior_order prior_state parent hits storage pins "
-                  "in_transit flags\n");
+                  "in_transit flags x y angle moved last_target_x last_target_y\n");
     OrderLog_Line(false, "# R id tick order0 state0 order1 state1 writer\n");
     OrderLog_Line(false, "# X skips movement steps and stops after %u per unit and turn, H counts every transition\n",
                   ORDER_LOG_UNIT_TURN_LINES);
@@ -432,15 +441,17 @@ static int32_t OrderLog_GetDistance(const UnitInfo* unit, const UnitInfo* target
 static void OrderLog_WriteUnit(const UnitInfo* unit) noexcept {
     const UnitInfo* parent = unit->GetParent();
 
-    OrderLog_Line(false, "U\t%u\t%u\t%u\t%d\t%d\t%u\t%u\t%u\t%u\t%d\t%u\t%d\t%d\t%u\t%" PRIx32 "\n",
-                  static_cast<uint32_t>(unit->GetId()), static_cast<uint32_t>(unit->GetUnitType()),
-                  static_cast<uint32_t>(unit->team), static_cast<int32_t>(unit->grid_x),
-                  static_cast<int32_t>(unit->grid_y), static_cast<uint32_t>(unit->GetOrder()),
-                  static_cast<uint32_t>(unit->GetOrderState()), static_cast<uint32_t>(unit->GetPriorOrder()),
-                  static_cast<uint32_t>(unit->GetPriorOrderState()),
-                  parent ? static_cast<int32_t>(parent->GetId()) : -1, static_cast<uint32_t>(unit->hits),
-                  static_cast<int32_t>(unit->storage), static_cast<int32_t>(unit->pin_count),
-                  static_cast<uint32_t>(unit->in_transit), static_cast<uint32_t>(unit->flags));
+    OrderLog_Line(
+        false, "U\t%u\t%u\t%u\t%d\t%d\t%u\t%u\t%u\t%u\t%d\t%u\t%d\t%d\t%u\t%" PRIx32 "\t%u\t%u\t%u\t%u\t%d\t%d\n",
+        static_cast<uint32_t>(unit->GetId()), static_cast<uint32_t>(unit->GetUnitType()),
+        static_cast<uint32_t>(unit->team), static_cast<int32_t>(unit->grid_x), static_cast<int32_t>(unit->grid_y),
+        static_cast<uint32_t>(unit->GetOrder()), static_cast<uint32_t>(unit->GetOrderState()),
+        static_cast<uint32_t>(unit->GetPriorOrder()), static_cast<uint32_t>(unit->GetPriorOrderState()),
+        parent ? static_cast<int32_t>(parent->GetId()) : -1, static_cast<uint32_t>(unit->hits),
+        static_cast<int32_t>(unit->storage), static_cast<int32_t>(unit->pin_count),
+        static_cast<uint32_t>(unit->in_transit), static_cast<uint32_t>(unit->flags), static_cast<uint32_t>(unit->x),
+        static_cast<uint32_t>(unit->y), static_cast<uint32_t>(unit->angle), static_cast<uint32_t>(unit->moved),
+        static_cast<int32_t>(unit->last_target.x), static_cast<int32_t>(unit->last_target.y));
 }
 
 static void OrderLog_WriteHistory(const UnitInfo* unit) noexcept {
@@ -460,9 +471,12 @@ static void OrderLog_WriteHistory(const UnitInfo* unit) noexcept {
     }
 }
 
-static void OrderLog_Report(OrderLogAnomaly kind, const UnitInfo* unit, int32_t a, int32_t b, const UnitInfo* partner,
+static bool OrderLog_Report(OrderLogAnomaly kind, const UnitInfo* unit, int32_t a, int32_t b, const UnitInfo* partner,
                             bool is_baseline) noexcept {
-    if (OrderLog_AnomalyCount < ORDER_LOG_ANOMALY_LIMIT && OrderLog_Reports.insert({kind, unit}).second) {
+    const bool is_reported =
+        OrderLog_AnomalyCount < ORDER_LOG_ANOMALY_LIMIT && OrderLog_Reports.insert({kind, unit}).second;
+
+    if (is_reported) {
         ++OrderLog_AnomalyCount;
 
         OrderLog_Line(false, "A\t%u\t%s\t%u\t%u\t%d\t%d\n", OrderLog_Tick, OrderLog_AnomalyNames[kind],
@@ -476,6 +490,99 @@ static void OrderLog_Report(OrderLogAnomaly kind, const UnitInfo* unit, int32_t 
             OrderLog_WriteHistory(partner);
         }
     }
+
+    return is_reported;
+}
+
+/* a map hash entry on a cell the unit does not stand on blocks that cell for good, and the path search does not see
+ * it, so a debug run stops at the first new one
+ */
+static void OrderLog_ReportGhost(OrderLogAnomaly kind, const UnitInfo* unit, int32_t grid_x, int32_t grid_y,
+                                 bool is_baseline) noexcept {
+    const bool is_new_ghost_in_map_hash = OrderLog_Report(kind, unit, grid_x, grid_y, nullptr, is_baseline) &&
+                                          !is_baseline;
+
+    SDL_assert(!is_new_ghost_in_map_hash);
+}
+
+static bool OrderLog_IsStepOrder(uint8_t order, uint8_t state) noexcept {
+    return (order == ORDER_MOVE || order == ORDER_MOVE_TO_UNIT || order == ORDER_MOVE_TO_ATTACK ||
+            order == ORDER_BUILD) &&
+           state == ORDER_STATE_IN_TRANSITION;
+}
+
+/* a step is under way while the unit's order, or the order it returns to, moves it; an order that cuts into a step
+ * for good leaves the in transit entry of its target behind
+ */
+static bool OrderLog_IsStepping(const UnitInfo* unit) noexcept {
+    return OrderLog_IsStepOrder(unit->GetOrder(), unit->GetOrderState()) ||
+           OrderLog_IsStepOrder(unit->GetPriorOrder(), unit->GetPriorOrderState());
+}
+
+static bool OrderLog_IsInMapHash(const UnitInfo* unit, Point cell) noexcept {
+    const auto units = Hash_MapHash[cell];
+
+    if (units) {
+        for (auto it = units->Begin(), it_end = units->End(); it != it_end; ++it) {
+            if (it->Get() == unit) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/* a map hash entry of a mobile unit on a cell next to its own, other than the target of a step under way; a diagonal
+ * step that crossed one cell edge already stands between its cells with the target's entry
+ */
+static bool OrderLog_FindGhostCell(const UnitInfo* unit, Point* cell) noexcept {
+    const bool is_stepping = OrderLog_IsStepping(unit);
+
+    for (int32_t offset_y = -1; offset_y <= 1; ++offset_y) {
+        for (int32_t offset_x = -1; offset_x <= 1; ++offset_x) {
+            const Point position(unit->grid_x + offset_x, unit->grid_y + offset_y);
+
+            if ((offset_x == 0 && offset_y == 0) || position.x < 0 || position.x >= ResourceManager_MapSize.x ||
+                position.y < 0 || position.y >= ResourceManager_MapSize.y ||
+                (is_stepping && position == unit->last_target)) {
+                continue;
+            }
+
+            if (OrderLog_IsInMapHash(unit, position)) {
+                *cell = position;
+
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/* the cells of a mobile unit are checked in every tick in which it moved, stepped or changed its order, so a ghost
+ * shows in the tick that made it; a unit in a step that is missing from its own cell is reported without a stop, so
+ * a later ghost of the unit can be traced back to its step
+ */
+static void OrderLog_CheckCells(const UnitInfo* unit, OrderLogShadow& shadow) noexcept {
+    if ((unit->flags & (MOBILE_LAND_UNIT | MOBILE_SEA_UNIT | MOBILE_AIR_UNIT)) && unit->GetId() != UnitInfo::NO_ID &&
+        (unit->in_transit || shadow.in_transit || shadow.grid_x != unit->grid_x || shadow.grid_y != unit->grid_y ||
+         shadow.changed_tick == OrderLog_Tick)) {
+        const Point position(unit->grid_x, unit->grid_y);
+        Point cell;
+
+        if (OrderLog_FindGhostCell(unit, &cell)) {
+            OrderLog_ReportGhost(ORDER_LOG_GHOST_CELL, unit, cell.x, cell.y, false);
+        }
+
+        if (OrderLog_IsStepOrder(unit->GetOrder(), unit->GetOrderState()) && !OrderLog_IsInMapHash(unit, position)) {
+            OrderLog_Report(ORDER_LOG_UNLISTED_STEP, unit, position.x, position.y, nullptr, false);
+        }
+    }
+
+    shadow.grid_x = unit->grid_x;
+    shadow.grid_y = unit->grid_y;
+    shadow.in_transit = unit->in_transit;
 }
 
 static OrderLogShadow& OrderLog_Track(const UnitInfo* unit, bool* is_new) noexcept {
@@ -491,6 +598,9 @@ static OrderLogShadow& OrderLog_Track(const UnitInfo* unit, bool* is_new) noexce
         shadow.order = unit->GetOrder();
         shadow.state = unit->GetOrderState();
         shadow.changed_tick = OrderLog_Tick;
+        shadow.grid_x = unit->grid_x;
+        shadow.grid_y = unit->grid_y;
+        shadow.in_transit = unit->in_transit;
     }
 
     return shadow;
@@ -644,18 +754,18 @@ static void OrderLog_CheckMapHash(bool is_baseline) noexcept {
                     }
 
                     if (!OrderLog_IsAlive(unit)) {
-                        OrderLog_Report(ORDER_LOG_GHOST_DEAD, unit, grid_x, grid_y, nullptr, is_baseline);
+                        OrderLog_ReportGhost(ORDER_LOG_GHOST_DEAD, unit, grid_x, grid_y, is_baseline);
 
                     } else if (OrderLog_IsStored(unit) && OrderLog_IsContainer(unit->GetParent()->GetUnitType())) {
                         /* a factory keeps its finished unit on the map, a container takes it off */
                         OrderLog_Report(ORDER_LOG_HELD_ON_MAP, unit, grid_x, grid_y, unit->GetParent(), is_baseline);
 
-                    } else if (!unit->in_transit) {
+                    } else if (!unit->in_transit || !OrderLog_IsStepping(unit)) {
                         const int32_t size = (unit->flags & BUILDING) ? 2 : 1;
 
                         if (grid_x < unit->grid_x || grid_x >= unit->grid_x + size || grid_y < unit->grid_y ||
                             grid_y >= unit->grid_y + size) {
-                            OrderLog_Report(ORDER_LOG_GHOST_CELL, unit, grid_x, grid_y, nullptr, is_baseline);
+                            OrderLog_ReportGhost(ORDER_LOG_GHOST_CELL, unit, grid_x, grid_y, is_baseline);
 
                         } else if ((unit->flags & MOBILE_AIR_UNIT) && !OrderLog_IsBlockingEndTurn(unit)) {
                             /* aircraft block each other's cells, the partner is the first one at rest there */
@@ -724,6 +834,10 @@ static void OrderLog_Scan(bool is_baseline) noexcept {
             }
 
             OrderLog_CheckUnit(unit, shadow, is_baseline);
+
+            if (!is_baseline) {
+                OrderLog_CheckCells(unit, shadow);
+            }
         }
     }
 
@@ -845,6 +959,15 @@ void OrderLog_NoteWrite(const UnitInfo* unit, const void* writer) noexcept {
         if (it != OrderLog_Shadows.end()) {
             it->second.writer = reinterpret_cast<uintptr_t>(OrderLog_IssuerDepth > 0 ? OrderLog_Issuer : writer);
         }
+    }
+}
+
+/* a build order that reaches a unit in a step starts the building while the step's in transit entry stays behind
+ */
+void OrderLog_NoteBuildOrder(const UnitInfo* unit) noexcept {
+    if (OrderLog_Enabled && SDL_GetCurrentThreadID() == OrderLog_MainThread &&
+        (unit->in_transit || OrderLog_IsStepOrder(unit->GetOrder(), unit->GetOrderState()))) {
+        OrderLog_Report(ORDER_LOG_BUILD_IN_STEP, unit, unit->GetOrder(), unit->GetOrderState(), nullptr, false);
     }
 }
 

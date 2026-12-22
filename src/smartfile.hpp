@@ -40,7 +40,10 @@ enum class SmartFileFormat : uint16_t {
     V71 = 71,
     /// V71's layout after those changes: 32-bit unit ids, the unit id counter, no AI target team
     V72 = 72,
-    LATEST = 72,
+    /// V72's layout after upstream's changes of 2026-11-09/16: halt on enemy sight per team, the halt cells of paths,
+    /// what the computers saw of spotted units
+    V73 = 73,
+    LATEST = 73,
     UNSUPPORTED = 0xFFFF,
 };
 

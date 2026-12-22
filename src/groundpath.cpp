@@ -66,6 +66,11 @@ void GroundPath::FileLoad(SmartFileReader& file) noexcept {
         file.Read(m_step_index);
     }
 
+    if (file.GetFormat() >= SmartFileFormat::V73) {
+        file.Read(m_halt_x);
+        file.Read(m_halt_y);
+    }
+
     count = file.ReadObjectCount();
 
     m_steps.Clear();
@@ -83,6 +88,8 @@ void GroundPath::FileSave(SmartFileWriter& file) noexcept {
     file.Write(m_end_x);
     file.Write(m_end_y);
     file.Write(m_step_index);
+    file.Write(m_halt_x);
+    file.Write(m_halt_y);
 
     count = m_steps.GetCount();
 
@@ -158,6 +165,21 @@ bool GroundPath::IsInPath(int32_t grid_x, int32_t grid_y) const {
     }
 
     return point.x == grid_x && point.y == grid_y;
+}
+
+void GroundPath::GetCells(UnitInfo* unit, std::vector<Point>& cells) const {
+    Point position(unit->grid_x, unit->grid_y);
+
+    cells.push_back(position);
+
+    for (uint32_t i = m_step_index; i < m_steps.GetCount(); ++i) {
+        if (m_steps[i]->x || m_steps[i]->y) {
+            position.x += m_steps[i]->x;
+            position.y += m_steps[i]->y;
+
+            cells.push_back(position);
+        }
+    }
 }
 
 void GroundPath::CancelMovement(UnitInfo* unit) {

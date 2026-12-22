@@ -59,6 +59,7 @@
 #include "survey.hpp"
 #include "task.hpp"
 #include "teamunits.hpp"
+#include "threatmodel.hpp"
 #include "unitevents.hpp"
 #include "unitinfo.hpp"
 #include "upgrademenu.hpp"
@@ -1247,7 +1248,7 @@ bool UnitsManager_IsMasterBuilderPlaceable(UnitInfo* unit, int32_t grid_x, int32
             Hash_MapHash.Remove(&*GameManager_TempTape);
         }
 
-        result = UnitsManager_IsAccessible(unit->team, MININGST, grid_x, grid_y);
+        result = UnitsManager_IsAccessible(unit->team, MININGST, grid_x, grid_y, AccessModifier_SameClassBlocks);
 
         if (GameManager_TempTape != nullptr) {
             Hash_MapHash.Add(&*GameManager_TempTape);
@@ -1377,8 +1378,13 @@ void UnitsManager_InitPopupMenus() {
 }
 
 int32_t UnitsManager_GetStealthChancePercentage(UnitInfo* unit1, UnitInfo* unit2, int32_t order) {
-    int32_t unit_turns = UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[unit2->team], unit2->GetUnitType())
-                             ->GetAttribute(ATTRIB_TURNS);
+    return UnitsManager_GetStealthChancePercentage(unit1, unit2->team, unit2->GetUnitType(), order);
+}
+
+// the chance of an infiltrator against a unit of a type and team
+int32_t UnitsManager_GetStealthChancePercentage(UnitInfo* unit1, uint16_t team, ResourceID unit_type, int32_t order) {
+    int32_t unit_turns =
+        UnitsManager_GetCurrentUnitValues(&UnitsManager_TeamInfo[team], unit_type)->GetAttribute(ATTRIB_TURNS);
     int32_t chance = ((unit1->GetExperience() * 12) * 8 + 640) / unit_turns;
 
     if (order == ORDER_AWAIT_STEAL_UNIT) {
@@ -1486,7 +1492,7 @@ uint32_t UnitsManager_MoveUnitAndParent(UnitInfo* unit, int32_t grid_x, int32_t 
     }
 
     if (ResourceManager_GetUnit(unit->GetUnitType()).GetFlags() & BUILDING) {
-        result = UnitsManager_IsAccessible(unit->team, unit_type, grid_x, grid_y);
+        result = UnitsManager_IsAccessible(unit->team, unit_type, grid_x, grid_y, AccessModifier_SameClassBlocks);
 
     } else {
         if (Access_GetModifiedSurfaceType(grid_x, grid_y) == SURFACE_TYPE_AIR) {
@@ -1885,6 +1891,8 @@ void UnitsManager_ScaleUnit(UnitInfo* unit, const UnitOrderStateType state) {
 void UnitsManager_ProcessOrders() {
     ORDER_LOG_TICK();
 
+    ThreatModel_BeginTick();
+
     UnitsManager_BobEffectQuota = 5;
 
     Ai_ClearTasksPendingFlags();
@@ -2020,13 +2028,18 @@ void UnitsManager_SetNewOrder(UnitInfo* unit, const UnitOrderType order, const U
 }
 
 bool UnitsManager_IsUnitUnderWater(UnitInfo* unit) {
+    return UnitsManager_IsUnitUnderWater(unit->GetUnitType(), Point(unit->grid_x, unit->grid_y));
+}
+
+// a unit of the type would be under water at the position
+bool UnitsManager_IsUnitUnderWater(ResourceID unit_type, Point position) {
     bool result;
 
-    if (unit->GetUnitType() == SUBMARNE) {
+    if (unit_type == SUBMARNE) {
         result = true;
 
-    } else if (unit->GetUnitType() == CLNTRANS) {
-        if (Access_GetModifiedSurfaceType(unit->grid_x, unit->grid_y) == SURFACE_TYPE_WATER) {
+    } else if (unit_type == CLNTRANS) {
+        if (Access_GetModifiedSurfaceType(position.x, position.y) == SURFACE_TYPE_WATER) {
             result = true;
 
         } else {
@@ -2999,12 +3012,42 @@ void UnitsManager_ProcessOrderFire(UnitInfo* unit) {
     }
 }
 
+/* The build menu's test of a mobile builder's site, with the builder itself taken off the map.
+ */
+bool UnitsManager_IsBuildSiteAccessible(UnitInfo* builder, ResourceID unit_type, int32_t grid_x, int32_t grid_y,
+                                        uint32_t flags) {
+    bool result;
+
+    Hash_MapHash.Remove(builder);
+
+    result = UnitsManager_IsAccessible(builder->team, unit_type, grid_x, grid_y, flags);
+
+    Hash_MapHash.Add(builder);
+
+    return result;
+}
+
 void UnitsManager_ProcessOrderBuild(UnitInfo* unit) {
     switch (unit->GetOrderState()) {
         case ORDER_STATE_INIT: {
             Ai_SetTasksPendingFlag("Build start");
 
-            unit->StartBuilding();
+            SDL_assert(unit->GetBuildList().GetCount() > 0);
+
+            if ((unit->flags & STATIONARY) ||
+                UnitsManager_IsBuildSiteAccessible(unit, *unit->GetBuildList()[0], unit->move_to_grid_x,
+                                                   unit->move_to_grid_y, AccessModifier_SameClassBlocks)) {
+                unit->StartBuilding();
+
+            } else {
+                AILOG(log, "{} at [{},{}] cannot start {} at [{},{}]: site blocked.",
+                      ResourceManager_GetUnit(unit->GetUnitType()).GetSingularName().data(), unit->grid_x + 1,
+                      unit->grid_y + 1, ResourceManager_GetUnit(*unit->GetBuildList()[0]).GetSingularName().data(),
+                      unit->move_to_grid_x + 1, unit->move_to_grid_y + 1);
+
+                unit->SetParent(nullptr);
+                unit->ClearBuildListAndPath();
+            }
         } break;
 
         case ORDER_STATE_IN_PROGRESS: {
@@ -3730,7 +3773,7 @@ bool UnitsManager_PursueEnemy(UnitInfo* unit) {
                 }
 
             } else {
-                if (unit->shots > 0 && Access_IsWithinAttackRange(unit, position.x, position.y, unit_range)) {
+                if (unit->shots > 0 && UnitsManager_IsWithinAttackRange(unit, enemy_unit)) {
                     if (UnitsManager_ParticleUnits.GetCount() > 0) {
                         result = false;
 
@@ -3991,13 +4034,17 @@ void UnitsManager_BuildNext(UnitInfo* unit) {
     }
 }
 
+bool UnitsManager_IsAircraftReadyToLeave(const UnitInfo* unit) {
+    return (unit->flags & MOBILE_AIR_UNIT) && unit->speed > 0;
+}
+
 void UnitsManager_ActivateUnit(UnitInfo* unit) {
     SmartPointer<UnitInfo> client(unit->GetParent());
 
     SDL_assert(client.Get());
 
     // the square was open when it was chosen, another unit may have taken it since
-    if (((client->flags & MOBILE_AIR_UNIT) && client->speed > 0) ||
+    if (UnitsManager_IsAircraftReadyToLeave(client.Get()) ||
         (!Paths_IsOccupied(unit->move_to_grid_x, unit->move_to_grid_y, 0, unit->team) &&
          !(client->flags & MOBILE_AIR_UNIT) &&
          Access_IsAccessible(client->GetUnitType(), unit->team, unit->move_to_grid_x, unit->move_to_grid_y,
@@ -4253,20 +4300,25 @@ bool UnitsManager_IsUnloadSiteTaken(UnitInfo* unit) {
     // the unit lowered by another air transport occupies the site only once it is placed
     for (auto it = UnitsManager_MobileAirUnits.Begin(), it_end = UnitsManager_MobileAirUnits.End(); it != it_end;
          ++it) {
-        if (it->Get() != unit && (*it).hits > 0 && (*it).grid_x == unit->grid_x && (*it).grid_y == unit->grid_y) {
-            // a disable or a hit animation only suspends the unloading
-            const bool is_suspended =
-                ((*it).GetOrder() == ORDER_DISABLE || (*it).GetOrder() == ORDER_EXPLODE) &&
-                (*it).GetPriorOrder() == ORDER_UNLOAD && (*it).GetPriorOrderState() == ORDER_STATE_UNLOADING_IN_PROGRESS;
-
-            if (((*it).GetOrder() == ORDER_UNLOAD && (*it).GetOrderState() == ORDER_STATE_UNLOADING_IN_PROGRESS) ||
-                is_suspended) {
-                return true;
-            }
+        if (it->Get() != unit && (*it).hits > 0 && (*it).grid_x == unit->grid_x && (*it).grid_y == unit->grid_y &&
+            UnitsManager_IsLoweringUnit(it->Get())) {
+            return true;
         }
     }
 
     return false;
+}
+
+bool UnitsManager_IsLoweringUnit(UnitInfo* unit) {
+    const bool is_unloading =
+        unit->GetOrder() == ORDER_UNLOAD &&
+        (unit->GetOrderState() == ORDER_STATE_INIT || unit->GetOrderState() == ORDER_STATE_UNLOADING_IN_PROGRESS);
+    const bool is_suspended = (unit->GetOrder() == ORDER_DISABLE || unit->GetOrder() == ORDER_EXPLODE) &&
+                              unit->GetPriorOrder() == ORDER_UNLOAD &&
+                              (unit->GetPriorOrderState() == ORDER_STATE_INIT ||
+                               unit->GetPriorOrderState() == ORDER_STATE_UNLOADING_IN_PROGRESS);
+
+    return unit->hits > 0 && (unit->flags & MOBILE_AIR_UNIT) && (is_unloading || is_suspended);
 }
 
 void UnitsManager_StartClearing(UnitInfo* unit) {
@@ -4326,6 +4378,7 @@ void UnitsManager_ProgressLoading(UnitInfo* unit) {
             parent->SetParent(unit);
 
             Hash_MapHash.Remove(&*parent);
+            parent->RemoveInTransitUnitFromMapHash();
 
             if (parent->GetOrder() != ORDER_DISABLE) {
                 parent->SetOrder(ORDER_AWAIT);
@@ -5063,6 +5116,13 @@ Point UnitsManager_GetAttackPosition(UnitInfo* unit1, UnitInfo* unit2) {
     return position;
 }
 
+// a unit fires at the attack position of its target and nowhere else
+bool UnitsManager_IsWithinAttackRange(UnitInfo* unit, UnitInfo* target) {
+    const Point position = UnitsManager_GetAttackPosition(unit, target);
+
+    return Access_IsWithinAttackRange(unit, position.x, position.y, unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE));
+}
+
 bool UnitsManager_CheckDelayedReactions(uint16_t team) {
     bool result;
 
@@ -5134,7 +5194,12 @@ bool UnitsManager_CheckDelayedReactions(uint16_t team) {
 }
 
 int32_t UnitsManager_GetAttackDamage(UnitInfo* attacker, UnitInfo* target, int32_t attack_potential) {
-    int32_t target_armor = target->GetBaseValues()->GetAttribute(ATTRIB_ARMOR);
+    return UnitsManager_GetAttackDamage(attacker, target->GetUnitType(), target->GetBaseValues(), attack_potential);
+}
+
+int32_t UnitsManager_GetAttackDamage(UnitInfo* attacker, ResourceID target_type, UnitValues* target_values,
+                                     int32_t attack_potential) {
+    int32_t target_armor = target_values->GetAttribute(ATTRIB_ARMOR);
     int32_t attacker_attack = attacker->GetBaseValues()->GetAttribute(ATTRIB_ATTACK);
     int32_t result;
 
@@ -5142,8 +5207,7 @@ int32_t UnitsManager_GetAttackDamage(UnitInfo* attacker, UnitInfo* target, int32
         attacker_attack = ((5 - attack_potential) * attacker_attack) / 4;
     }
 
-    if (target->GetUnitType() == SUBMARNE &&
-        (attacker->GetUnitType() == BOMBER || attacker->GetUnitType() == ALNPLANE)) {
+    if (target_type == SUBMARNE && (attacker->GetUnitType() == BOMBER || attacker->GetUnitType() == ALNPLANE)) {
         attacker_attack /= 2;
     }
 
@@ -5157,20 +5221,54 @@ int32_t UnitsManager_GetAttackDamage(UnitInfo* attacker, UnitInfo* target, int32
     return result;
 }
 
-bool UnitsManager_IsAccessible(uint16_t team, ResourceID unit_type, int32_t grid_x, int32_t grid_y) {
-    bool result;
+int32_t UnitsManager_GetReactionDamage(UnitInfo* reactor, UnitInfo* target) {
+    const int32_t shots = std::min(reactor->shots, reactor->ammo);
 
-    if (grid_x >= 0 && grid_y >= 0 && grid_x <= ResourceManager_MapSize.x - 2 &&
-        grid_y <= ResourceManager_MapSize.y - 2) {
-        result = Access_IsAccessible(unit_type, team, grid_x, grid_y, AccessModifier_SameClassBlocks) &&
-                 Access_IsAccessible(unit_type, team, grid_x + 1, grid_y, AccessModifier_SameClassBlocks) &&
-                 Access_IsAccessible(unit_type, team, grid_x, grid_y + 1, AccessModifier_SameClassBlocks) &&
-                 Access_IsAccessible(unit_type, team, grid_x + 1, grid_y + 1, AccessModifier_SameClassBlocks);
-    } else {
-        result = 0;
+    if (reactor->team == target->team || shots == 0 || !reactor->IsVisibleToTeam(target->team)) {
+        return 0;
     }
 
-    return result;
+    if ((reactor->GetUnitType() == SP_FLAK || reactor->GetUnitType() == ANTIAIR ||
+         reactor->GetUnitType() == FASTBOAT) &&
+        !(target->flags & MOBILE_AIR_UNIT)) {
+        return 0;
+    }
+
+    if (reactor->GetOrder() == ORDER_IDLE || reactor->GetOrder() == ORDER_DISABLE ||
+        reactor->GetOrderState() == ORDER_STATE_EXPLODE ||
+        (reactor->HasMoveOrder() && reactor->GetOrderState() != ORDER_STATE_EXECUTING_ORDER)) {
+        return 0;
+    }
+
+    if (UnitsManager_TeamInfo[reactor->team].team_type != TEAM_TYPE_COMPUTER &&
+        GameManager_PlayMode != PLAY_MODE_TURN_BASED && reactor->GetOrder() != ORDER_SENTRY &&
+        !(UnitsManager_TeamInfo[reactor->team].finished_turn && GameManager_PlayMode == PLAY_MODE_UNKNOWN) &&
+        target->shots == 0) {
+        return 0;
+    }
+
+    return shots * UnitsManager_GetAttackDamage(reactor, target, 0);
+}
+
+/* Every grid cell of the unit type's footprint at a site, given by its upper left grid cell, is free for the type.
+ */
+bool UnitsManager_IsAccessible(uint16_t team, ResourceID unit_type, int32_t grid_x, int32_t grid_y, uint32_t flags) {
+    const int32_t unit_size = (ResourceManager_GetUnit(unit_type).GetFlags() & BUILDING) ? 2 : 1;
+
+    if (grid_x < 0 || grid_y < 0 || grid_x > ResourceManager_MapSize.x - unit_size ||
+        grid_y > ResourceManager_MapSize.y - unit_size) {
+        return false;
+    }
+
+    for (int32_t x = grid_x; x < grid_x + unit_size; ++x) {
+        for (int32_t y = grid_y; y < grid_y + unit_size; ++y) {
+            if (!Access_IsAccessible(unit_type, team, x, y, flags)) {
+                return false;
+            }
+        }
+    }
+
+    return true;
 }
 
 bool UnitsManager_IssueBuildOrder(UnitInfo* unit, int16_t* grid_x, int16_t* grid_y, ResourceID unit_type) {
@@ -5187,13 +5285,13 @@ bool UnitsManager_IssueBuildOrder(UnitInfo* unit, int16_t* grid_x, int16_t* grid
         Hash_MapHash.Remove(unit);
 
         if (base_unit.GetFlags() & BUILDING) {
-            result = UnitsManager_IsAccessible(team, unit_type, *grid_x, *grid_y) ||
-                     UnitsManager_IsAccessible(team, unit_type, *grid_x, --*grid_y) ||
-                     UnitsManager_IsAccessible(team, unit_type, --*grid_x, *grid_y) ||
-                     UnitsManager_IsAccessible(team, unit_type, *grid_x, ++*grid_y);
+            result = UnitsManager_IsAccessible(team, unit_type, *grid_x, *grid_y, AccessModifier_SameClassBlocks) ||
+                     UnitsManager_IsAccessible(team, unit_type, *grid_x, --*grid_y, AccessModifier_SameClassBlocks) ||
+                     UnitsManager_IsAccessible(team, unit_type, --*grid_x, *grid_y, AccessModifier_SameClassBlocks) ||
+                     UnitsManager_IsAccessible(team, unit_type, *grid_x, ++*grid_y, AccessModifier_SameClassBlocks);
 
         } else {
-            result = Access_IsAccessible(unit_type, team, *grid_x, *grid_y, AccessModifier_SameClassBlocks);
+            result = UnitsManager_IsAccessible(team, unit_type, *grid_x, *grid_y, AccessModifier_SameClassBlocks);
         }
 
         Hash_MapHash.Add(unit);

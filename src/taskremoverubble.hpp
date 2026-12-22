@@ -50,6 +50,18 @@ public:
     void RemoveUnit(UnitInfo& unit);
 
     virtual void ObtainUnit();
+
+    /* The cell the bulldozer clears the rubble from: its own cell when it stands on the rubble, else the rubble's cell.
+     */
+    static Point GetClearingSite(UnitInfo& bulldozer, UnitInfo& rubble);
+
+    /* True when the cell the unit clears from is dangerous for it.
+     */
+    static bool IsDangerous(UnitInfo& unit, Point site);
+
+    /* True when the bulldozer could clear the rubble now.
+     */
+    static bool IsClearable(UnitInfo& bulldozer, UnitInfo& rubble);
 };
 
 #endif /* TASKREMOVERUBBLE_HPP */

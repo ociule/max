@@ -158,6 +158,12 @@ void TaskClearZone::EndTurn() {
         if (GameManager_IsActiveTurn(m_team)) {
             if (state != CLEARZONE_STATE_EXAMINING_ZONES && state != CLEARZONE_STATE_WAITING_FOR_PATH) {
                 if (state == CLEARZONE_STATE_MOVING_UNIT) {
+                    // a reminder for another zone can come while the unit is still on its way, its arrival ends the move
+                    if (moving_unit && moving_unit->HasMoveOrder() &&
+                        moving_unit->GetOrderState() != ORDER_STATE_EXECUTING_ORDER) {
+                        return;
+                    }
+
                     state = CLEARZONE_STATE_WAITING;
 
                     if (moving_unit) {
@@ -523,4 +529,30 @@ void TaskClearZone::AddZone(Zone* zone) {
     }
 
     RemindTurnEnd();
+}
+
+void TaskClearZone::RemoveZone(Zone* zone) {
+    for (uint32_t i = 0; i < zones.GetCount(); ++i) {
+        if (&zones[i] == zone) {
+            AILOG(log, "Clear Zone: Remove Zone for {} at [{},{}].",
+                  ResourceManager_GetUnit(zone->unit->GetUnitType()).GetSingularName().data(), zone->unit->grid_x + 1,
+                  zone->unit->grid_y + 1);
+
+            EraseZone(i);
+
+            if (state == CLEARZONE_STATE_SEARCHING_MAP) {
+                zone_squares.Clear();
+                points1.Clear();
+                points2.Clear();
+
+                state = CLEARZONE_STATE_WAITING;
+
+                if (zones.GetCount() > 0) {
+                    RemindTurnEnd();
+                }
+            }
+
+            break;
+        }
+    }
 }

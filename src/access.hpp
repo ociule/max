@@ -26,6 +26,34 @@
 
 #include "unitinfo.hpp"
 
+/* Whether a stationary unit keeps the team's land and sea units off its cell: every one but roads, bridges, rubble,
+ * slabs, connectors, water platforms and the mines the team does not know as another team's.
+ */
+inline bool Access_IsBlockingStationaryUnit(const UnitInfo& unit, uint16_t team) {
+    switch (unit.GetUnitType()) {
+        case ROAD:
+        case BRIDGE:
+        case LRGRUBLE:
+        case SMLRUBLE:
+        case LRGSLAB:
+        case SMLSLAB:
+        case CNCT_4W:
+        case WALDO:
+        case WTRPLTFM: {
+            return false;
+        }
+
+        case LANDMINE:
+        case SEAMINE: {
+            return unit.team != team && unit.IsDetectedByTeam(team);
+        }
+
+        default: {
+            return true;
+        }
+    }
+}
+
 bool Access_SetUnitDestination(int32_t grid_x, int32_t grid_y, int32_t target_grid_x, int32_t target_grid_y, bool mode);
 uint32_t Access_IsAccessible(ResourceID unit_type, uint16_t team, int32_t grid_x, int32_t grid_y, uint32_t flags);
 bool Access_FindReachableSpotInt(ResourceID unit_type, UnitInfo* unit, int16_t* grid_x, int16_t* grid_y,
@@ -42,10 +70,13 @@ int32_t Access_GetApproximateDistance(int32_t distance_x, int32_t distance_y);
 int32_t Access_GetApproximateDistance(Point point1, Point point2);
 int32_t Access_GetApproximateDistance(UnitInfo* unit1, UnitInfo* unit2);
 bool Access_IsWithinAttackRange(UnitInfo* unit, int32_t grid_x, int32_t grid_y, int32_t attack_range);
+bool Access_IsWithinAttackRange(ResourceID unit_type, Point cell, int32_t grid_x, int32_t grid_y, int32_t attack_range);
 bool Access_FindReachableSpot(ResourceID unit_type, UnitInfo* unit, int16_t* grid_x, int16_t* grid_y, int32_t range,
                               int32_t exclusion_zone, int32_t mode);
 uint32_t Access_GetAttackTargetGroup(UnitInfo* unit);
 bool Access_IsVisibleOnHeatMap(UnitInfo* const unit, const uint16_t team);
+bool Access_IsStealthSeaDetector(ResourceID unit_type);
+bool Access_IsStealthLandDetector(ResourceID unit_type);
 uint32_t Access_UpdateMapStatusAddUnit(UnitInfo* unit, int32_t grid_x, int32_t grid_y);
 void Access_UpdateMapStatusRemoveUnit(UnitInfo* unit, int32_t grid_x, int32_t grid_y);
 void Access_DrawUnit(UnitInfo* unit);
@@ -62,7 +93,8 @@ UnitInfo* Access_GetRemovableRubble(uint16_t team, int32_t grid_x, int32_t grid_
 int32_t Access_FindUnitInUnitList(UnitInfo* unit);
 bool Access_IsTeamInUnitList(uint16_t team, SmartList<UnitInfo>& units);
 bool Access_IsTeamInUnitLists(uint16_t team);
-UnitInfo* Access_GetSelectableUnit(UnitInfo* unit, int32_t grid_x, int32_t grid_y);
+UnitInfo* Access_GetCellSelection(UnitInfo* selected, int32_t grid_x, int32_t grid_y, uint16_t team);
+UnitInfo* Access_GetCellTeamUnit(UnitInfo* selected, int32_t grid_x, int32_t grid_y, uint16_t team);
 UnitInfo* Access_GetFirstMiningStation(uint16_t team);
 UnitInfo* Access_GetFirstActiveUnit(uint16_t team, SmartList<UnitInfo>& units);
 bool Access_IsWithinMovementRange(UnitInfo* unit);
@@ -104,6 +136,8 @@ bool Access_IsValidAttackTarget(ResourceID attacker, ResourceID target, Point po
 bool Access_IsUnitBusyAtLocation(UnitInfo* unit);
 bool Access_IsValidAttackTarget(UnitInfo* attacker, UnitInfo* target, Point point);
 bool Access_IsValidAttackTarget(UnitInfo* attacker, UnitInfo* target);
+bool Access_IsValidAttackTarget(ResourceID attacker_type, uint32_t attacker_flags, ResourceID target_type,
+                                uint32_t target_flags, Point point);
 UnitInfo* Access_GetAttackTarget(UnitInfo* unit, int32_t grid_x, int32_t grid_y, bool mode = false);
 UnitInfo* Access_GetEnemyMineOnSentry(uint16_t team, int32_t grid_x, int32_t grid_y);
 UnitInfo* Access_GetAttackTarget2(UnitInfo* unit, int32_t grid_x, int32_t grid_y);

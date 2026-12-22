@@ -51,6 +51,7 @@ class TaskKillUnit : public Task {
     SmartPointer<Zone> zone;
     // the turn from which the task recruits, a target added within reach of an attack keeps to the units on site
     int32_t recruit_turn{0};
+    int32_t put_back_turn{0};
 
     static void MoveFinishedCallback(Task* task, UnitInfo* unit, char result);
 
@@ -62,17 +63,21 @@ class TaskKillUnit : public Task {
     UnitInfo* FindClosestCombatUnit(SmartList<UnitInfo>* units, UnitInfo* unit, int32_t* distance, TransporterMap* map);
     bool GiveOrdersToUnit(UnitInfo* unit);
     bool SabotageTarget(UnitInfo* unit);
-    void ClearSiteToSabotage(UnitInfo* unit, UnitInfo* target);
+    void ClearSiteToSabotage(UnitInfo* unit);
+    int32_t GetEscortsProjectedDamage(bool on_site_only) const;
 
 public:
     TaskKillUnit(TaskAttack* task_attack, SpottedUnit* spotted_unit, uint16_t priority);
     ~TaskKillUnit();
 
-    static int32_t GetProjectedDamage(UnitInfo* attacker, UnitInfo* target);
+    static int32_t GetProjectedDamage(UnitInfo* attacker, const SpottedUnit& target);
 
     void HoldRecruitsThisTurn();
+    bool IsPutBackThisTurn() const;
+    void MarkPutBack();
 
     bool IsUnitUsable(UnitInfo& unit);
+    bool AddFinisher(UnitInfo& unit);
     uint16_t GetPriority() const;
     std::string WriteStatusLog() const;
     Rect* GetBounds(Rect* bounds);
@@ -93,10 +98,10 @@ public:
     int32_t GetTotalProjectedDamage();
     bool MoveUnits();
     SpottedUnit* GetSpottedUnit() const;
-    UnitInfo* GetUnitSpotted() const;
     SmartList<UnitInfo>& GetUnits();
     uint16_t GetRequiredDamage() const;
     int32_t GetProjectedDamage() const;
+    void GetEscorts(std::vector<UnitInfo*>& escorts) const;
 };
 
 #endif /* TASKKILLUNIT_HPP */

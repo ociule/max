@@ -47,16 +47,20 @@ void TaskFrontalAttack::MoveFinishedCallback(Task* task, UnitInfo* unit, char re
 void TaskFrontalAttack::Finish() {
     SmartPointer<Task> frontal_attack_task(this);
 
+    // an attack that gives up on a live target without moving a unit changed nothing, and reminded units would only
+    // start the same attack again; a cancelled attack has no target any more
+    const bool is_reminder_due = movement_in_progress || !spotted_unit || spotted_unit->GetHits() == 0;
+
     for (auto it = units1.Begin(), it_end = units1.End(); it != it_end; ++it) {
         Task_RemoveMovementTasks(it->Get());
-        (*it).RemoveTask(this);
+        (*it).RemoveTask(this, is_reminder_due);
     }
 
     units1.Clear();
 
     for (auto it = units2.Begin(), it_end = units2.End(); it != it_end; ++it) {
         Task_RemoveMovementTasks(it->Get());
-        (*it).RemoveTask(this);
+        (*it).RemoveTask(this, is_reminder_due);
     }
 
     units2.Clear();
@@ -65,10 +69,10 @@ void TaskFrontalAttack::Finish() {
 }
 
 void TaskFrontalAttack::IssueOrders() {
-    UnitInfo* target = spotted_unit->GetUnit();
+    const Point target_position = spotted_unit->GetLastPosition();
     int32_t units_ready_for_orders = 0;
 
-    if (GameManager_PlayMode != PLAY_MODE_UNKNOWN && target->hits > 0) {
+    if (GameManager_PlayMode != PLAY_MODE_UNKNOWN && spotted_unit->GetHits() > 0) {
         for (auto it = units1.Begin(), it_end = units1.End(); it != it_end; ++it) {
             if ((*it).shots == 0 && ((*it).speed == 0 || ((*it).GetBaseValues()->GetAttribute(ATTRIB_MOVE_AND_FIRE) &&
                                                           ResourceManager_GetSettings()->GetNumericValue("opponent") >=
@@ -84,13 +88,21 @@ void TaskFrontalAttack::IssueOrders() {
                     if ((*it).speed == 0 || Access_GetSquaredDistance(it->Get(), spotted_unit->GetLastPosition()) <=
                                                 (*it).GetBaseValues()->GetAttribute(ATTRIB_RANGE) *
                                                     (*it).GetBaseValues()->GetAttribute(ATTRIB_RANGE)) {
-                        if (!AiAttack_EvaluateAttack(it->Get())) {
+                        const bool is_attack_pending = AiAttack_EvaluateAttack(it->Get(), false);
+
+                        if (!is_attack_pending) {
                             units2.PushBack(*it);
                             units1.Remove(*it);
                         }
 
-                        if (units1.GetCount() > 0 && !IsScheduledForTurnEnd()) {
-                            TaskManager.AppendReminder(new (std::nothrow) class RemindTurnEnd(*this));
+                        if (units1.GetCount() > 0) {
+                            // the unit attacks or waits to attack, which resolves only after this round of reminders
+                            if (is_attack_pending) {
+                                RemindTurnEndDeferred();
+
+                            } else {
+                                RemindTurnEnd();
+                            }
                         }
 
                         return;
@@ -125,9 +137,9 @@ void TaskFrontalAttack::IssueOrders() {
                     UnitValues* unit_values = (*it).GetBaseValues();
 
                     if (units1.GetCount() == 1 ||
-                        (UnitsManager_TeamInfo[m_team].heat_map &&
-                         UnitsManager_TeamInfo[m_team].heat_map->GetComplete(target->grid_x, target->grid_y) != 1) ||
-                        Access_GetSquaredDistance(it->Get(), target) >
+                        (UnitsManager_TeamInfo[m_team].heat_map && UnitsManager_TeamInfo[m_team].heat_map->GetComplete(
+                                                                       target_position.x, target_position.y) != 1) ||
+                        Access_GetSquaredDistance(it->Get(), target_position) >
                             unit_values->GetAttribute(ATTRIB_SCAN) * unit_values->GetAttribute(ATTRIB_SCAN)) {
                         unit_value = ((unit_values->GetAttribute(ATTRIB_ARMOR) * 4 + (*it).hits) * 12) /
                                      unit_values->GetAttribute(ATTRIB_TURNS);
@@ -166,14 +178,14 @@ void TaskFrontalAttack::IssueOrders() {
                         local_caution_level = CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE;
                     }
 
-                    if (AiAttack_IsValidSabotageTarget(attacker, target)) {
+                    if (AiAttack_IsValidSabotageTarget(attacker, *spotted_unit)) {
                         is_found = AiAttack_ChooseSiteToSabotage(
-                            attacker, target, &site, &damage_potential_on_friendly_unit, local_caution_level);
+                            attacker, *spotted_unit, &site, &damage_potential_on_friendly_unit, local_caution_level);
 
                     } else {
                         attacker_range = attacker->GetBaseValues()->GetAttribute(ATTRIB_RANGE);
 
-                        if (!spotted_unit->GetUnit()->IsVisibleToTeam(m_team)) {
+                        if (!spotted_unit->IsVisible()) {
                             attacker_range =
                                 std::min(attacker_range, attacker->GetBaseValues()->GetAttribute(ATTRIB_SCAN));
                         }
@@ -183,18 +195,18 @@ void TaskFrontalAttack::IssueOrders() {
                                                                   local_caution_level, attacker_range, true);
                     }
 
-                    if (is_found && !AiAttack_DecideDesperationAttack(attacker, target)) {
+                    if (is_found && !AiAttack_DecideDesperationAttack(attacker, *spotted_unit)) {
                         total_predicted_damage_to_enemy = 0;
 
                         for (auto it = units1.Begin(), it_end = units1.End(); it != it_end; ++it) {
                             total_predicted_damage_to_enemy +=
-                                AiPlayer_CalculateProjectedDamage(it->Get(), target, local_caution_level);
+                                AiPlayer_CalculateProjectedDamage(it->Get(), *spotted_unit, local_caution_level);
                         }
 
                         damage_potential_on_friendly_unit =
                             AiPlayer_Teams[m_team].GetDamagePotential(attacker, site, local_caution_level);
 
-                        if (!AiAttack_IsAttackProfitable(attacker, target, damage_potential_on_friendly_unit,
+                        if (!AiAttack_IsAttackProfitable(attacker, *spotted_unit, damage_potential_on_friendly_unit,
                                                          local_caution_level, total_predicted_damage_to_enemy, true)) {
                             is_found = false;
 
@@ -203,15 +215,15 @@ void TaskFrontalAttack::IssueOrders() {
 
                                 for (auto it = units1.Begin(), it_end = units1.End(); it != it_end; ++it) {
                                     total_predicted_damage_to_enemy += AiPlayer_CalculateProjectedDamage(
-                                        it->Get(), target, CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE);
+                                        it->Get(), *spotted_unit, CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE);
                                 }
 
                                 damage_potential_on_friendly_unit = AiPlayer_Teams[m_team].GetDamagePotential(
                                     attacker, site, CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE);
 
-                                if (AiAttack_IsAttackProfitable(attacker, target, damage_potential_on_friendly_unit,
-                                                                CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE,
-                                                                total_predicted_damage_to_enemy, true)) {
+                                if (AiAttack_IsAttackProfitable(
+                                        attacker, *spotted_unit, damage_potential_on_friendly_unit,
+                                        CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE, total_predicted_damage_to_enemy, true)) {
                                     is_found = true;
                                 }
                             }
@@ -258,8 +270,10 @@ void TaskFrontalAttack::IssueOrders() {
             } else {
                 if (!has_attack_target) {
                     for (auto it = units2.Begin(), it_end = units2.End(); it != it_end; ++it) {
+                        const bool is_retreating = Task_IsRetreating(it->Get());
+
                         if (Task_RetreatIfNecessary(this, it->Get(), CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE)) {
-                            if (!IsScheduledForTurnEnd()) {
+                            if (!is_retreating && !IsScheduledForTurnEnd()) {
                                 TaskManager.AppendReminder(new (std::nothrow) class RemindTurnEnd(*this));
                             }
 
@@ -268,8 +282,10 @@ void TaskFrontalAttack::IssueOrders() {
                     }
 
                     for (auto it = units1.Begin(), it_end = units1.End(); it != it_end; ++it) {
+                        const bool is_retreating = Task_IsRetreating(it->Get());
+
                         if (Task_RetreatIfNecessary(this, it->Get(), CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE)) {
-                            if (!IsScheduledForTurnEnd()) {
+                            if (!is_retreating && !IsScheduledForTurnEnd()) {
                                 TaskManager.AppendReminder(new (std::nothrow) class RemindTurnEnd(*this));
                             }
 
@@ -312,9 +328,9 @@ int32_t TaskFrontalAttack::GetCautionLevel(UnitInfo& unit) {
 }
 
 std::string TaskFrontalAttack::WriteStatusLog() const {
-    if (spotted_unit && spotted_unit->GetUnit() && spotted_unit->GetUnit()->hits > 0) {
+    if (spotted_unit && spotted_unit->GetHits() > 0) {
         return std::format("Frontal attack on {} in [{},{}]",
-                           ResourceManager_GetUnit(spotted_unit->GetUnit()->GetUnitType()).GetSingularName().data(),
+                           ResourceManager_GetUnit(spotted_unit->GetUnitType()).GetSingularName().data(),
                            spotted_unit->GetLastPositionX() + 1, spotted_unit->GetLastPositionY() + 1);
     } else {
         return "Completed frontal attack.";
@@ -329,13 +345,11 @@ void TaskFrontalAttack::AddUnit(UnitInfo& unit) {
 }
 
 void TaskFrontalAttack::Init() {
-    UnitInfo* target = spotted_unit->GetUnit();
-
     for (auto it = UnitsManager_MobileAirUnits.Begin(), it_end = UnitsManager_MobileAirUnits.End(); it != it_end;
          ++it) {
         if ((*it).team == m_team &&
             ((*it).GetTask() == nullptr || (*it).GetTask()->ComparePriority(m_base_priority) > 0) &&
-            AiPlayer_GetProjectedDamage(it->Get(), target, caution_level) > 0) {
+            AiPlayer_GetProjectedDamage(it->Get(), *spotted_unit, caution_level) > 0) {
             AddUnit(*it);
         }
     }
@@ -344,7 +358,7 @@ void TaskFrontalAttack::Init() {
          it != it_end; ++it) {
         if ((*it).team == m_team &&
             ((*it).GetTask() == nullptr || (*it).GetTask()->ComparePriority(m_base_priority) > 0) &&
-            AiPlayer_GetProjectedDamage(it->Get(), target, caution_level) > 0) {
+            AiPlayer_GetProjectedDamage(it->Get(), *spotted_unit, caution_level) > 0) {
             AddUnit(*it);
         }
     }

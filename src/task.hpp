@@ -127,11 +127,7 @@ enum : uint16_t {
     TASK_PRIORITY_ATTACK_MOBILE = 0x1000,         // attack escalated against mobile threats; also the fallback tier
                                                   // of a parentless TaskMove
 
-    // 0x1100 plays two roles; both names denote the same tier
-    TASK_PRIORITY_REPAIR = 0x1100,          // tier: unit repair, reload and upgrade
-    TASK_PRIORITY_FOLLOW_DEFENSE = 0x1100,  // threshold: defense reserve units follow attackers this urgent, the
-                                            // attacks escalated against mobile threats near the team's buildings
-
+    TASK_PRIORITY_REPAIR = 0x1100,            // unit repair, reload and upgrade
     TASK_PRIORITY_BUILDING_DEFENSE = 0x1200,  // defense turret construction
 
     // 0x1300 plays two roles; both names denote the same tier
@@ -168,16 +164,23 @@ enum : uint16_t {
 };
 
 class UnitInfo;
+class TaskAttack;
+class SpottedUnit;
 
 std::string_view Task_GetName(Task* task);
+Task* Task_GetRoot(Task* task);
+TaskAttack* Task_GetAttack(UnitInfo* unit);
+int32_t Task_GetWaitingCautionLevel(UnitInfo* unit, int32_t caution_level);
 void Task_RemindMoveFinished(UnitInfo* unit, bool priority = false);
 bool Task_IsReadyToTakeOrders(UnitInfo* unit);
 void Task_RemoveMovementTasks(UnitInfo* unit);
 bool Task_ShouldReserveShot(UnitInfo* unit, Point site);
 bool Task_IsUnitDoomedToDestruction(UnitInfo* unit, int32_t caution_level);
+bool Task_IsRetreating(UnitInfo* unit);
 bool Task_RetreatIfNecessary(Task* task, UnitInfo* unit, int32_t caution_level);
 bool Task_RetreatFromDanger(Task* task, UnitInfo* unit, int32_t caution_level);
 bool Task_IsAdjacent(UnitInfo* unit, int16_t grid_x, int16_t grid_y);
+bool Task_IsAdjacent(const SpottedUnit& target, int16_t grid_x, int16_t grid_y);
 bool Task_IsRepairDue(UnitInfo* unit, bool is_lead_unit);
 bool Task_IsRecruitable(UnitInfo* unit, uint16_t team, uint16_t task_priority);
 int32_t Task_EstimateTurnsTillMissionEnd();
@@ -244,6 +247,12 @@ public:
      *                 If false, adds it to the back.
      */
     void RemindTurnEnd(bool priority = false);
+
+    /**
+     * \brief Schedules this task to be processed in the next round of reminders, once units have moved and attacks
+     * have resolved.
+     */
+    void RemindTurnEndDeferred();
 
     /**
      * \brief Schedules this task to be processed at the start of the next turn.
@@ -565,6 +574,9 @@ public:
      * \param status true if the zone was successfully cleared, false otherwise.
      */
     virtual void EventZoneCleared(Zone* zone, bool status);
+
+    // the team dropped the record of an enemy unit that it forgot or found gone
+    virtual void EventTargetLost(SpottedUnit& target);
 };
 
 #endif /* TASKS_HPP */

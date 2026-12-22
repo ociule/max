@@ -64,7 +64,8 @@ void AccessMap::ProcessStationaryUnits(UnitInfo* unit) {
 
     for (auto it = UnitsManager_StationaryUnits.Begin(), it_end = UnitsManager_StationaryUnits.End(); it != it_end;
          ++it) {
-        if ((*it).GetUnitType() != CNCT_4W && ((*it).IsVisibleToTeam(team) || (*it).IsDetectedByTeam(team))) {
+        if ((*it).GetUnitType() != CNCT_4W &&
+            ((*it).IsVisibleToTeam(team) || (*it).IsDetectedByTeam(team) || (*it).IsBuildSiteVisibleToTeam(team))) {
             (*this)((*it).grid_x, (*it).grid_y) = 0;
 
             if ((*it).flags & BUILDING) {
@@ -84,8 +85,9 @@ void AccessMap::ProcessMobileUnits(SmartList<UnitInfo>* units, UnitInfo* unit, u
         if ((*it).GetOrder() != ORDER_IDLE && (*it).IsVisibleToTeam(team)) {
             if ((flags & AccessModifier_SameClassBlocks) ||
                 ((flags & AccessModifier_EnemySameClassBlocks) && (*it).team != team)) {
-                // Skip hovering aircraft when building land unit access maps
-                if (((*it).flags & MOBILE_AIR_UNIT) && !is_air_pathfinder && ((*it).flags & HOVERING)) {
+                // land unit access maps skip hovering aircraft, but not an air transport lowering a unit
+                if (((*it).flags & MOBILE_AIR_UNIT) && !is_air_pathfinder && ((*it).flags & HOVERING) &&
+                    !UnitsManager_IsLoweringUnit(it->Get())) {
                     continue;
                 }
 
@@ -195,6 +197,16 @@ void AccessMap::ApplyDamageMask(const int16_t* const* damage_potential_map, int3
     for (int32_t i = 0; i < m_size.x; ++i) {
         for (int32_t j = 0; j < m_size.y; ++j) {
             if (damage_potential_map[i][j] >= unit_hits) {
+                (*this)(i, j) = 0;
+            }
+        }
+    }
+}
+
+void AccessMap::ApplyPassMask(UnitInfo* unit, const int16_t* const* damage_potential_map, int32_t unit_hits) {
+    for (int32_t i = 0; i < m_size.x; ++i) {
+        for (int32_t j = 0; j < m_size.y; ++j) {
+            if (!AiPlayer_Teams[unit->team].IsPassable(damage_potential_map, unit_hits, Point(i, j))) {
                 (*this)(i, j) = 0;
             }
         }
@@ -377,7 +389,7 @@ void AccessMap::ProcessSurface(UnitInfo* unit) {
     }
 }
 
-void AccessMap::Init(UnitInfo* unit, uint8_t flags, int32_t caution_level) {
+void AccessMap::Init(UnitInfo* unit, uint8_t flags, int32_t caution_level, bool stop_cells_only) {
     AILOG(log, "Mark cost map for {}.", ResourceManager_GetUnit(unit->GetUnitType()).GetSingularName().data());
 
     if (unit->flags & MOBILE_AIR_UNIT) {
@@ -399,11 +411,11 @@ void AccessMap::Init(UnitInfo* unit, uint8_t flags, int32_t caution_level) {
     }
 
     if (caution_level > 0) {
-        ApplyCautionLevel(unit, caution_level);
+        ApplyCautionLevel(unit, caution_level, stop_cells_only);
     }
 }
 
-void AccessMap::ApplyCautionLevel(UnitInfo* unit, int32_t caution_level) {
+void AccessMap::ApplyCautionLevel(UnitInfo* unit, int32_t caution_level, bool stop_cells_only) {
     if (caution_level > 0) {
         if (UnitsManager_TeamInfo[unit->team].team_type == TEAM_TYPE_PLAYER) {
             ProcessDangers(unit);
@@ -426,7 +438,12 @@ void AccessMap::ApplyCautionLevel(UnitInfo* unit, int32_t caution_level) {
                     unit_hits = 1;
                 }
 
-                ApplyDamageMask(damage_potential_map, unit_hits);
+                if (stop_cells_only) {
+                    ApplyPassMask(unit, damage_potential_map, unit_hits);
+
+                } else {
+                    ApplyDamageMask(damage_potential_map, unit_hits);
+                }
             }
         }
     }

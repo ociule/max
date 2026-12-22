@@ -31,6 +31,7 @@
 #include "reminders.hpp"
 #include "settings.hpp"
 #include "task_manager.hpp"
+#include "taskattack.hpp"
 #include "taskretreat.hpp"
 #include "unit.hpp"
 #include "unitinfo.hpp"
@@ -94,6 +95,25 @@ static SmartList<UnitInfo>* Task_GetUnitList(ResourceID unit_type);
 
 std::string_view Task_GetName(Task* task) {
     return task ? std::string_view(Task_TaskNames[task->GetType()]) : std::string_view("");
+}
+
+Task* Task_GetRoot(Task* task) {
+    while (task && task->GetParent()) {
+        task = task->GetParent();
+    }
+
+    return task;
+}
+
+// the attack a unit works for, from a kill task's recruit on its way to the attack to an assaulting member
+TaskAttack* Task_GetAttack(UnitInfo* unit) {
+    Task* root = Task_GetRoot(unit->GetTask());
+
+    return (root && root->GetType() == TaskType_TaskAttack) ? dynamic_cast<TaskAttack*>(root) : nullptr;
+}
+
+int32_t Task_GetWaitingCautionLevel(UnitInfo* unit, int32_t caution_level) {
+    return (unit->flags & MOBILE_AIR_UNIT) ? CAUTION_LEVEL_AVOID_ALL_DAMAGE : caution_level;
 }
 
 void Task_RemindMoveFinished(UnitInfo* unit, bool priority) {
@@ -195,13 +215,12 @@ bool Task_ShouldReserveShot(UnitInfo* unit, Point site) {
                 for (auto it = AiPlayer_Teams[unit->team].GetSpottedUnits().Begin(),
                           it_end = AiPlayer_Teams[unit->team].GetSpottedUnits().End();
                      it != it_end; ++it) {
-                    UnitInfo* spotted_unit = (*it).GetUnit();
-                    int32_t spotted_unit_range = spotted_unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE);
+                    const ResourceID spotted_unit_type = (*it).GetUnitType();
+                    UnitValues* unit_values = (*it).GetValues();
+                    int32_t spotted_unit_range = unit_values->GetAttribute(ATTRIB_RANGE);
 
-                    if (spotted_unit->ammo > 0 && relevant_teams[spotted_unit->team] &&
-                        spotted_unit_range > unit_range &&
-                        Access_IsValidAttackTarget(spotted_unit->GetUnitType(), unit->GetUnitType(), site)) {
-                        UnitValues* unit_values = spotted_unit->GetBaseValues();
+                    if ((*it).GetAmmo() > 0 && relevant_teams[(*it).GetUnitTeam()] && spotted_unit_range > unit_range &&
+                        Access_IsValidAttackTarget(spotted_unit_type, unit->GetUnitType(), site)) {
                         int32_t unit_distance = Access_GetSquaredDistance(unit, (*it).GetLastPosition());
                         int32_t attack_distance = spotted_unit_range + unit_values->GetAttribute(ATTRIB_ATTACK_RADIUS);
 
@@ -216,14 +235,13 @@ bool Task_ShouldReserveShot(UnitInfo* unit, Point site) {
 
                         if (unit_distance <= attack_distance * attack_distance) {
                             if (spotted_unit_range <= unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE)) {
-                                if (Access_IsValidAttackTargetType(unit->GetUnitType(), spotted_unit->GetUnitType())) {
+                                if (Access_IsValidAttackTargetType(unit->GetUnitType(), spotted_unit_type)) {
                                     unit_range = unit->GetBaseValues()->GetAttribute(ATTRIB_RANGE);
 
                                 } else {
-                                    AILOG_LOG(
-                                        log, "{} at [{},{}] outranges us.",
-                                        ResourceManager_GetUnit(spotted_unit->GetUnitType()).GetSingularName().data(),
-                                        (*it).GetLastPositionX(), (*it).GetLastPositionY());
+                                    AILOG_LOG(log, "{} at [{},{}] outranges us.",
+                                              ResourceManager_GetUnit(spotted_unit_type).GetSingularName().data(),
+                                              (*it).GetLastPositionX(), (*it).GetLastPositionY());
 
                                     return false;
                                 }
@@ -322,6 +340,15 @@ bool Task_IsAdjacent(UnitInfo* unit, int16_t grid_x, int16_t grid_y) {
            unit->grid_y + unit_size >= grid_y;
 }
 
+// the square touches the cells of the target where the team saw it last
+bool Task_IsAdjacent(const SpottedUnit& target, int16_t grid_x, int16_t grid_y) {
+    Rect bounds;
+
+    target.GetLastBounds(&bounds);
+
+    return bounds.ulx - 1 <= grid_x && bounds.lrx >= grid_x && bounds.uly - 1 <= grid_y && bounds.lry >= grid_y;
+}
+
 bool Task_IsRepairDue(UnitInfo* unit, bool is_lead_unit) {
     const int32_t base_hits = unit->GetBaseValues()->GetAttribute(ATTRIB_HITS);
 
@@ -415,6 +442,12 @@ void Task::RemindTurnEnd(bool priority) {
     }
 }
 
+void Task::RemindTurnEndDeferred() {
+    if (!IsScheduledForTurnEnd()) {
+        TaskManager.AppendDeferredReminder(new (std::nothrow) class RemindTurnEnd(*this));
+    }
+}
+
 void Task::RemindTurnStart(bool priority) {
     if (!IsScheduledForTurnStart()) {
         TaskManager.AppendReminder(new (std::nothrow) class RemindTurnStart(*this), priority);
@@ -463,6 +496,16 @@ Point Task::DeterminePosition() {
     GetBounds(&bounds);
 
     return Point(bounds.ulx, bounds.uly);
+}
+
+bool Task_IsRetreating(UnitInfo* unit) {
+    for (auto it = unit->GetTasks().Begin(), it_end = unit->GetTasks().End(); it != it_end; ++it) {
+        if ((*it).GetType() == TaskType_TaskRetreat) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool Task_RetreatIfNecessary(Task* task, UnitInfo* unit, int32_t caution_level) {
@@ -660,5 +703,7 @@ void Task::EventEnemyUnitSpotted(UnitInfo& unit) {}
 void Task::EventUnitUnloaded(UnitInfo& unit1, UnitInfo& unit2) {}
 
 void Task::EventZoneCleared(Zone* zone, bool status) {}
+
+void Task::EventTargetLost(SpottedUnit& target) {}
 
 uint32_t Task::GetId() const { return m_id; }

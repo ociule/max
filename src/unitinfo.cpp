@@ -34,6 +34,7 @@
 #include "game_manager.hpp"
 #include "gfx.hpp"
 #include "hash.hpp"
+#include "kill_log.hpp"
 #include "message_manager.hpp"
 #include "mouseevent.hpp"
 #include "order_log.hpp"
@@ -170,7 +171,8 @@ UnitInfo::UnitInfo()
       shadow_bounds(),
       image_index(0),
       turret_image_index(0),
-      ai_state_bits(0) {}
+      ai_state_bits(0),
+      emergency_stop_queued(false) {}
 
 UnitInfo::UnitInfo(ResourceID unit_type, uint16_t team, uint32_t id, uint8_t angle)
     : name(nullptr),
@@ -259,7 +261,8 @@ UnitInfo::UnitInfo(ResourceID unit_type, uint16_t team, uint32_t id, uint8_t ang
       shadow_bounds(),
       image_index(0),
       turret_image_index(0),
-      ai_state_bits(0) {
+      ai_state_bits(0),
+      emergency_stop_queued(false) {
     const Unit& unit = ResourceManager_GetUnit(unit_type);
 
     rect_init(&sprite_bounds, 0, 0, 0, 0);
@@ -414,7 +417,8 @@ UnitInfo::UnitInfo(const UnitInfo& other)
       image_index(other.image_index),
       turret_image_index(other.turret_image_index),
       shadow_offset(other.shadow_offset),
-      ai_state_bits(other.ai_state_bits) {
+      ai_state_bits(other.ai_state_bits),
+      emergency_stop_queued(false) {
     memcpy(visible_to_team, other.visible_to_team, sizeof(visible_to_team));
     memcpy(spotted_by_team, other.spotted_by_team, sizeof(spotted_by_team));
 }
@@ -674,6 +678,14 @@ void UnitInfo::SetBaseValues(UnitValues* unit_values) { base_values = unit_value
 UnitValues* UnitInfo::GetBaseValues() const { return base_values.Get(); }
 
 bool UnitInfo::IsDetectedByTeam(uint16_t team) const { return (spotted_by_team[team] || visible_to_team[team]); }
+
+// a finished building that waits for its builder to leave stands on the builder's site, so a team that sees the builder
+// knows that the whole site is taken
+bool UnitInfo::IsBuildSiteVisibleToTeam(uint16_t team) const {
+    const UnitInfo* const builder = GetParent();
+
+    return orders == ORDER_IDLE && state == ORDER_STATE_BUILDING_READY && builder && builder->IsVisibleToTeam(team);
+}
 
 Complex* UnitInfo::GetComplex() const { return complex.Get(); }
 
@@ -1379,6 +1391,8 @@ void UnitInfo::RemoveInTransitUnitFromMapHash() {
 }
 
 void UnitInfo::BuildOrder() {
+    ORDER_LOG_BUILD_ORDER(this);
+
     if (orders != ORDER_HALT_BUILDING && orders != ORDER_HALT_BUILDING_2) {
         build_time = BuildMenu_GetTurnsToBuild(GetConstructedUnitType(), team);
     }
@@ -1558,10 +1572,14 @@ void UnitInfo::AttackUnit(UnitInfo* enemy, int32_t attack_potential, int32_t dir
     int32_t attack_damage = UnitsManager_GetAttackDamage(enemy, this, attack_potential);
 
     if (hits > 0) {
+        if (attack_damage >= hits) {
+            KILL_LOG(this, enemy, attack_damage);
+        }
+
         damaged_this_turn = true;
 
         if (!enemy->IsVisibleToTeam(team)) {
-            Ai_UnitSpotted(enemy, team);
+            Ai_AttackerUnseen(enemy, this);
         }
 
         if (attack_damage > hits) {
@@ -1693,6 +1711,7 @@ void UnitInfo::ClearBuildListAndPath() {
     ORDER_LOG_WRITE(this);
 
     build_list.Clear();
+    build_time = 0;
 }
 
 void UnitInfo::Build() {
@@ -1788,7 +1807,9 @@ void UnitInfo::Move() {
         int32_t offset_x = ((x + distance_x - step_x) / GFX_MAP_TILE_SIZE) - grid_x;
         int32_t offset_y = ((y + distance_y - step_y) / GFX_MAP_TILE_SIZE) - grid_y;
 
-        if (offset_x || offset_y) {
+        const bool is_cell_changed = (step_x && step_y) ? (offset_x && offset_y) : (offset_x || offset_y);
+
+        if (is_cell_changed) {
             unit = MakeCopy();
 
             Hash_MapHash.Remove(this);
@@ -1799,7 +1820,7 @@ void UnitInfo::Move() {
 
         OffsetDrawZones(distance_x, distance_y);
 
-        if (offset_x || offset_y) {
+        if (is_cell_changed) {
             grid_x = x / GFX_MAP_TILE_SIZE;
             grid_y = y / GFX_MAP_TILE_SIZE;
 
@@ -1885,11 +1906,11 @@ void UnitInfo::Move() {
             return;
         }
 
-        if (state == ORDER_STATE_IN_PROGRESS && !team_visibility) {
+        if (state == ORDER_STATE_IN_PROGRESS && !team_visibility && !emergency_stop_queued) {
             ExecuteMove();
         }
 
-    } while (state == ORDER_STATE_IN_TRANSITION && !team_visibility);
+    } while (state == ORDER_STATE_IN_TRANSITION && !team_visibility && !emergency_stop_queued);
 }
 
 void UnitInfo::AllocateUnitList() { unit_list = new SmartList<UnitInfo>(); }
@@ -2713,7 +2734,7 @@ void UnitInfo::UpdateTurretAngle(int32_t turret_angle_, bool redraw) {
 }
 
 void UnitInfo::Attack(int32_t grid_x, int32_t grid_y) {
-    SmartPointer<UnitInfo> target(Access_GetAttackTarget(this, grid_x, grid_y));
+    SmartPointer<UnitInfo> target(Access_GetAttackTarget(this, grid_x, grid_y, true));
     UnitInfo* enemy = nullptr;
 
     if (!target) {
@@ -2884,9 +2905,17 @@ void UnitInfo::Draw(uint16_t team) {
     }
 }
 
+// scan alone does not spot the unit where it stands, only the matching stealth detection does
+bool UnitInfo::IsStealthy() { return UnitInfo_IsStealthy(unit_type, Point(grid_x, grid_y)); }
+
+// a unit of the type at the position shows only to the detection of its kind
+bool UnitInfo_IsStealthy(ResourceID unit_type, Point position) {
+    return UnitsManager_IsUnitUnderWater(unit_type, position) || unit_type == COMMANDO || unit_type == LANDMINE ||
+           unit_type == SEAMINE;
+}
+
 void UnitInfo::DrawStealth(uint16_t team) {
-    if (spotted_by_team[team] || (!UnitsManager_IsUnitUnderWater(this) && unit_type != COMMANDO &&
-                                  unit_type != LANDMINE && unit_type != SEAMINE)) {
+    if (spotted_by_team[team] || !IsStealthy()) {
         SpotByTeam(team);
 
     } else if ((UnitsManager_IsUnitUnderWater(this) && UnitsManager_TeamInfo[team].heat_map &&
@@ -2967,6 +2996,8 @@ void UnitInfo::UpdateProduction() {
     }
 
     speed = base_values->GetAttribute(ATTRIB_SPEED);
+
+    ChangeAiStateBits(AI_STATE_NO_RETREAT, false);
 
     if (speed > 0) {
         for (int32_t i = PLAYER_TEAM_RED; i < PLAYER_TEAM_MAX; ++i) {
@@ -3304,7 +3335,8 @@ bool UnitInfo::AttemptSideStep(int32_t grid_x, int32_t grid_y, int32_t angle) {
                             unit_angle = 4 - unit_angle;
                         }
 
-                        if (best_cost == 0 || unit_angle > best_angle) {
+                        /* while the best cell is on land, a carrier's water cell at any angle can still beat it */
+                        if (best_cost == 0 || unit_angle > best_angle || (is_clntrans && !best_is_water)) {
                             step_cost = Access_IsAccessible(unit_type, team, position.x, position.y,
                                                             AccessModifier_SameClassBlocks);
 
@@ -3324,30 +3356,19 @@ bool UnitInfo::AttemptSideStep(int32_t grid_x, int32_t grid_y, int32_t angle) {
                                         candidate_is_water = (candidate_surface_type == SURFACE_TYPE_WATER);
                                     }
 
-                                    // Determine if this candidate is better than the current best
-                                    bool is_better{false};
+                                    bool is_better;
 
-                                    if (is_clntrans) {
-                                        // For CLNTRANS, prioritize staying underwater to remain hidden
-                                        if (candidate_is_water && !best_is_water) {
-                                            // Water tile beats non-water tile (stay hidden)
-                                            is_better = true;
+                                    /* any cell beats none, a carrier's water cell beats a land cell, then the
+                                     * wider turn away from the mover wins
+                                     */
+                                    if (best_cost == 0) {
+                                        is_better = true;
 
-                                        } else if (candidate_is_water == best_is_water) {
-                                            // Both water or both non-water: use original logic (turning angle, then
-                                            // cost)
-                                            if (unit_angle > best_angle) {
-                                                is_better = true;
-
-                                            } else if (unit_angle == best_angle && step_cost < best_cost) {
-                                                is_better = true;
-                                            }
-                                        }
-                                        // If candidate is non-water but best is water, don't replace
+                                    } else if (candidate_is_water != best_is_water) {
+                                        is_better = candidate_is_water;
 
                                     } else {
-                                        // For other stealth units (SUBMARNE, COMMANDO), use original logic
-                                        is_better = (unit_angle > best_angle);
+                                        is_better = unit_angle > best_angle;
                                     }
 
                                     if (is_better) {
@@ -3643,7 +3664,8 @@ void UnitInfo::ClearMovementWait() noexcept { movement_wait_count = 0; }
 void UnitInfo::BlockedOnPathRequest(bool mode, bool skip_notification) {
     path = nullptr;
 
-    if (orders != ORDER_MOVE_TO_ATTACK || state == ORDER_STATE_NEW_ORDER) {
+    /* a chase whose search for its next path fails ends, as a new order does */
+    if (orders != ORDER_MOVE_TO_ATTACK || state == ORDER_STATE_NEW_ORDER || state == ORDER_STATE_MOVE_GETTING_PATH) {
         orders = ORDER_AWAIT;
     }
 
@@ -3732,16 +3754,21 @@ void UnitInfo::RadarPing() {
 }
 
 int32_t UnitInfo::GetNormalRateBuildCost() const {
+    return UnitInfo_GetNormalRateBuildCost(unit_type, flags, GetBaseValues());
+}
+
+// the materials a unit of the type and values costs at the normal build rate
+int32_t UnitInfo_GetNormalRateBuildCost(ResourceID unit_type, uint32_t flags, UnitValues* values) {
     int32_t result;
 
     if (flags & STATIONARY) {
-        result = Cargo_GetRawConsumptionRate(CONSTRCT, 1) * GetBaseValues()->GetAttribute(ATTRIB_TURNS);
+        result = Cargo_GetRawConsumptionRate(CONSTRCT, 1) * values->GetAttribute(ATTRIB_TURNS);
 
     } else if (unit_type == COMMANDO || unit_type == INFANTRY) {
-        result = Cargo_GetRawConsumptionRate(TRAINHAL, 1) * GetBaseValues()->GetAttribute(ATTRIB_TURNS);
+        result = Cargo_GetRawConsumptionRate(TRAINHAL, 1) * values->GetAttribute(ATTRIB_TURNS);
 
     } else {
-        result = Cargo_GetRawConsumptionRate(LANDPLT, 1) * GetBaseValues()->GetAttribute(ATTRIB_TURNS);
+        result = Cargo_GetRawConsumptionRate(LANDPLT, 1) * values->GetAttribute(ATTRIB_TURNS);
     }
 
     return result;
@@ -3912,17 +3939,19 @@ void UnitInfo::SpinningTurretAdvanceAnimation() {
     }
 }
 
-int32_t UnitInfo::GetAttackRange() {
+int32_t UnitInfo::GetAttackRange() { return UnitInfo_GetAttackRange(base_values.Get()); }
+
+int32_t UnitInfo_GetAttackRange(UnitValues* values) {
     int32_t result;
 
-    if (base_values->GetAttribute(ATTRIB_ROUNDS) > 0) {
-        if (base_values->GetAttribute(ATTRIB_MOVE_AND_FIRE)) {
-            result = base_values->GetAttribute(ATTRIB_RANGE) + base_values->GetAttribute(ATTRIB_SPEED) / 2;
+    if (values->GetAttribute(ATTRIB_ROUNDS) > 0) {
+        if (values->GetAttribute(ATTRIB_MOVE_AND_FIRE)) {
+            result = values->GetAttribute(ATTRIB_RANGE) + values->GetAttribute(ATTRIB_SPEED) / 2;
 
         } else {
-            result = ((base_values->GetAttribute(ATTRIB_ROUNDS) - 1) * base_values->GetAttribute(ATTRIB_SPEED)) /
-                         base_values->GetAttribute(ATTRIB_ROUNDS) +
-                     base_values->GetAttribute(ATTRIB_RANGE);
+            result = ((values->GetAttribute(ATTRIB_ROUNDS) - 1) * values->GetAttribute(ATTRIB_SPEED)) /
+                         values->GetAttribute(ATTRIB_ROUNDS) +
+                     values->GetAttribute(ATTRIB_RANGE);
         }
 
     } else {

@@ -28,34 +28,37 @@
 class TaskAttack;
 
 int32_t AiAttack_GetTargetValue(UnitInfo* unit);
-bool AiAttack_DecideDesperationAttack(UnitInfo* attacker, UnitInfo* target);
-bool AiAttack_ChooseSiteToSabotage(UnitInfo* unit1, UnitInfo* unit2, Point* site, int32_t* projected_damage,
+bool AiAttack_DecideDesperationAttack(UnitInfo* attacker, const SpottedUnit& target);
+bool AiAttack_ChooseSiteToSabotage(UnitInfo* unit, const SpottedUnit& target, Point* site, int32_t* projected_damage,
                                    int32_t caution_level);
 bool AiAttack_ChooseSiteForAttacker(UnitInfo* unit, Point target, Point* site, int32_t* projected_damage,
                                     int32_t caution_level, int32_t range, bool mode = false);
 int32_t AiAttack_GetReach(UnitInfo* unit);
-bool AiAttack_IsWithinReach(UnitInfo* unit, uint16_t team);
-bool AiAttack_IsValidSabotageTarget(UnitInfo* unit, UnitInfo* target);
-bool AiAttack_ProcessAttack(UnitInfo* attacker, UnitInfo* target);
-bool AiAttack_CanAttack(UnitInfo* attacker, UnitInfo* target);
-bool AiAttack_FindAttackSupport(UnitInfo* unit, SmartList<UnitInfo>* units, uint16_t team, int32_t caution_level);
-int32_t AiAttack_EstimateAttackValue(UnitInfo* unit, int32_t predicted_damage);
-bool AiAttack_IsAttackProfitable(UnitInfo* friendly_unit, UnitInfo* enemy_unit, int32_t damage_to_friendly,
+int32_t AiAttack_GetReach(UnitValues* values);
+bool AiAttack_IsWithinReach(const SpottedUnit& target, uint16_t team);
+bool AiAttack_IsValidSabotageTarget(UnitInfo* unit, const SpottedUnit& target);
+bool AiAttack_ProcessAttack(UnitInfo* attacker, const SpottedUnit& target);
+bool AiAttack_CanAttack(UnitInfo* attacker, const SpottedUnit& target);
+bool AiAttack_FindAttackSupport(const SpottedUnit& target, SmartList<UnitInfo>* units, uint16_t team,
+                                int32_t caution_level);
+int32_t AiAttack_EstimateAttackValue(UnitValues* values, int32_t hits, int32_t predicted_damage);
+bool AiAttack_IsAttackProfitable(UnitInfo* friendly_unit, const SpottedUnit& target, int32_t damage_to_friendly,
                                  int32_t caution_level, int32_t damage_to_enemy, bool is_desperation_attack);
-bool AiAttack_IsAttackProfitable(UnitInfo* friendly_unit, UnitInfo* enemy_unit, int32_t damage_to_friendly,
+bool AiAttack_IsAttackProfitable(UnitInfo* friendly_unit, const SpottedUnit& target, int32_t damage_to_friendly,
                                  int32_t caution_level, bool is_desperation_attack);
 SpottedUnit* AiAttack_SelectTargetToAttack(UnitInfo* unit, int32_t range, int32_t scan, int32_t caution_level,
                                            bool mode);
-int32_t AiAttack_GetAttackPotential(UnitInfo* attacker, UnitInfo* target);
-void AiAttack_SetAttackTargetCooldown(UnitInfo* unit);
+int32_t AiAttack_GetAttackPotential(UnitInfo* attacker, const SpottedUnit& target);
+void AiAttack_SetAttackTargetCooldown(const SpottedUnit& target);
 bool AiAttack_EvaluateAttack(UnitInfo* unit, bool mode = true);
 bool AiAttack_EvaluateAssault(UnitInfo* unit, Task* task,
                               void (*result_callback)(Task* task, UnitInfo* unit, char result));
 TaskAttack* AiAttack_GetAttackTask(UnitInfo* unit);
 bool AiAttack_FollowAttacker(Task* task, UnitInfo* unit, uint16_t task_priority);
 bool AiAttack_IsReadyToMove(UnitInfo* unit);
-uint32_t AiAttack_GetTargetFlags(UnitInfo* attacker, UnitInfo* target, uint16_t team);
-uint32_t AiAttack_GetTargetWorth(UnitInfo* attacker, UnitInfo* target);
-bool AiAttack_IsPriorityTarget(UnitInfo* target, uint16_t team);
+uint32_t AiAttack_GetTargetFlags(UnitInfo* attacker, const SpottedUnit& target);
+uint32_t AiAttack_GetTargetWorth(UnitInfo* attacker, const SpottedUnit& target);
+bool AiAttack_IsPriorityTarget(const SpottedUnit& target, uint16_t team);
+bool AiAttack_IsValidAttackTarget(UnitInfo* attacker, const SpottedUnit& target);
 
 #endif /* AIATTACK_HPP */

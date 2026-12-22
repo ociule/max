@@ -90,20 +90,23 @@ bool TaskRemoveRubble::Execute(UnitInfo& unit_) {
     bool result;
 
     if (unit_.IsReadyForOrders(this)) {
+        UnitInfo* rubble = nullptr;
+        Point site;
+
         if (target) {
-            target = Access_GetRemovableRubble(unit_.team, target->grid_x, target->grid_y);
+            site = GetClearingSite(unit_, *target);
+            rubble = Access_GetRemovableRubble(unit_.team, site.x, site.y);
         }
 
-        if (target &&
-            !Ai_IsDangerousLocation(&unit_, Point(target->grid_x, target->grid_y), CAUTION_LEVEL_AVOID_ALL_DAMAGE)) {
+        if (rubble && !IsDangerous(unit_, site)) {
             AILOG(log, "Remove Rubble: move finished.");
 
             if (unit_.GetBaseValues()->GetAttribute(ATTRIB_STORAGE) != unit_.storage) {
-                if (unit_.grid_x == target->grid_x && unit_.grid_y == target->grid_y) {
+                if (unit_.grid_x == site.x && unit_.grid_y == site.y) {
                     if (GameManager_IsActiveTurn(m_team)) {
-                        unit_.SetParent(&*target);
+                        unit_.SetParent(rubble);
 
-                        unit_.build_time = (target->flags & BUILDING) ? 4 : 1;
+                        unit_.build_time = (rubble->flags & BUILDING) ? 4 : 1;
 
                         UnitsManager_SetNewOrder(&unit_, ORDER_CLEAR, ORDER_STATE_INIT);
                     }
@@ -115,9 +118,8 @@ bool TaskRemoveRubble::Execute(UnitInfo& unit_) {
                         result = true;
 
                     } else {
-                        SmartPointer<TaskMove> move_task(
-                            new (std::nothrow) TaskMove(&unit_, this, 0, CAUTION_LEVEL_AVOID_ALL_DAMAGE,
-                                                        Point(target->grid_x, target->grid_y), &MoveFinishedCallback));
+                        SmartPointer<TaskMove> move_task(new (std::nothrow) TaskMove(
+                            &unit_, this, 0, CAUTION_LEVEL_AVOID_ALL_DAMAGE, site, &MoveFinishedCallback));
 
                         TaskManager.AppendTask(*move_task);
 
@@ -133,6 +135,25 @@ bool TaskRemoveRubble::Execute(UnitInfo& unit_) {
             }
 
         } else {
+            if (!target) {
+                AILOG(log, "Remove Rubble: {} id {} gives up, no target.",
+                      ResourceManager_GetUnit(unit_.GetUnitType()).GetSingularName().data(), unit_.GetId());
+
+            } else if (!rubble) {
+                AILOG(log, "Remove Rubble: {} id {} gives up, no removable rubble at [{},{}].",
+                      ResourceManager_GetUnit(unit_.GetUnitType()).GetSingularName().data(), unit_.GetId(),
+                      site.x + 1, site.y + 1);
+
+            } else {
+                AILOG(log,
+                      "Remove Rubble: {} id {} gives up, {} id {} at [{},{}] for {} id {} at [{},{}] is dangerous.",
+                      ResourceManager_GetUnit(unit_.GetUnitType()).GetSingularName().data(), unit_.GetId(),
+                      ResourceManager_GetUnit(rubble->GetUnitType()).GetSingularName().data(), rubble->GetId(),
+                      rubble->grid_x + 1, rubble->grid_y + 1,
+                      ResourceManager_GetUnit(target->GetUnitType()).GetSingularName().data(), target->GetId(),
+                      target->grid_x + 1, target->grid_y + 1);
+            }
+
             RemoveTask();
 
             result = true;
@@ -143,6 +164,29 @@ bool TaskRemoveRubble::Execute(UnitInfo& unit_) {
     }
 
     return result;
+}
+
+// the removable rubble test checks every square of the rubble but the site, so the bulldozer never blocks itself
+Point TaskRemoveRubble::GetClearingSite(UnitInfo& bulldozer, UnitInfo& rubble) {
+    const int32_t size = (rubble.GetUnitType() == LRGRUBLE) ? 2 : 1;
+
+    if (bulldozer.grid_x >= rubble.grid_x && bulldozer.grid_x < rubble.grid_x + size &&
+        bulldozer.grid_y >= rubble.grid_y && bulldozer.grid_y < rubble.grid_y + size) {
+        return Point(bulldozer.grid_x, bulldozer.grid_y);
+    }
+
+    return Point(rubble.grid_x, rubble.grid_y);
+}
+
+bool TaskRemoveRubble::IsDangerous(UnitInfo& unit_, Point site) {
+    return Ai_IsDangerousLocation(&unit_, site, CAUTION_LEVEL_AVOID_ALL_DAMAGE);
+}
+
+// the tests a bulldozer of the task would give up on, made before one is asked for
+bool TaskRemoveRubble::IsClearable(UnitInfo& bulldozer, UnitInfo& rubble) {
+    const Point site = GetClearingSite(bulldozer, rubble);
+
+    return Access_GetRemovableRubble(bulldozer.team, site.x, site.y) && !IsDangerous(bulldozer, site);
 }
 
 void TaskRemoveRubble::RemoveSelf() {
@@ -164,17 +208,17 @@ void TaskRemoveRubble::RemoveUnit(UnitInfo& unit_) {
 void TaskRemoveRubble::RemoveTask() {
     SmartPointer<Task> task(this);
 
-    if (unit) {
-        TaskManager.ClearUnitTasksAndRemindAvailable(&*unit);
-        unit = nullptr;
-    }
-
     if (m_parent) {
         m_parent->ChildComplete(this);
     }
 
     target = nullptr;
     m_parent = nullptr;
+
+    if (unit) {
+        TaskManager.ClearUnitTasksAndRemindAvailable(&*unit);
+        unit = nullptr;
+    }
 
     TaskManager.RemoveTask(*this);
 }

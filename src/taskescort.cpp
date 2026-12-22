@@ -25,7 +25,9 @@
 
 #include "access.hpp"
 #include "aiattack.hpp"
+#include "ailog.hpp"
 #include "aiplayer.hpp"
+#include "game_manager.hpp"
 #include "resource_manager.hpp"
 #include "settings.hpp"
 #include "task_manager.hpp"
@@ -37,7 +39,22 @@
 #include "taskupgrade.hpp"
 #include "transportermap.hpp"
 #include "unit.hpp"
-#include "units_manager.hpp"
+
+static bool TaskEscort_IsAntiAir(ResourceID unit_type) { return Access_IsValidAttackTargetType(unit_type, FIGHTER); }
+
+// whether the records of a team hold an enemy aircraft or air units plant
+static bool TaskEscort_IsAirForceRecorded(uint16_t team) {
+    SmartList<SpottedUnit>& spotted_units = AiPlayer_Teams[team].GetSpottedUnits();
+
+    for (auto it = spotted_units.Begin(), it_end = spotted_units.End(); it != it_end; ++it) {
+        if (AiPlayer_Teams[team].IsEnemyTeam((*it).GetUnitTeam()) &&
+            (((*it).GetUnitFlags() & MOBILE_AIR_UNIT) || (*it).GetUnitType() == AIRPLT)) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 bool TaskEscort::IssueOrders(UnitInfo* unit) {
     bool result;
@@ -47,8 +64,8 @@ bool TaskEscort::IssueOrders(UnitInfo* unit) {
         Point unit_location(unit->grid_x, unit->grid_y);
         Point position;
         auto info_map = AiPlayer_Teams[m_team].GetInfoMap();
-        int16_t** damage_potential_map =
-            AiPlayer_Teams[m_team].GetDamagePotentialMap(unit, CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE);
+        const int32_t caution_level = Task_GetWaitingCautionLevel(unit, CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE);
+        int16_t** damage_potential_map = AiPlayer_Teams[m_team].GetDamagePotentialMap(unit, caution_level);
         Rect bounds;
         ResourceID escort_type = INVALID_ID;
 
@@ -76,6 +93,10 @@ bool TaskEscort::IssueOrders(UnitInfo* unit) {
             int32_t distance;
             int32_t minimum_distance = Access_GetApproximateDistance(unit_location, target_location) / 2;
             int32_t unit_hits = unit->hits;
+
+            if (caution_level == CAUTION_LEVEL_AVOID_ALL_DAMAGE) {
+                unit_hits = 1;
+            }
 
             for (int32_t range = 1; range < minimum_distance; ++range) {
                 position.x = target_location.x - range;
@@ -134,9 +155,11 @@ bool TaskEscort::IssueOrders(UnitInfo* unit) {
 }
 
 void TaskEscort::MoveFinishedCallback(Task* task, UnitInfo* unit, char result) {
-    if (result != TASKMOVE_RESULT_SUCCESS || !AiAttack_EvaluateAssault(unit, task, &MoveFinishedCallback)) {
-        if (unit->IsReadyForOrders(task)) {
-            dynamic_cast<TaskEscort*>(task)->IssueOrders(unit);
+    if (dynamic_cast<TaskEscort*>(task)->IsNeeded()) {
+        if (result != TASKMOVE_RESULT_SUCCESS || !AiAttack_EvaluateAssault(unit, task, &MoveFinishedCallback)) {
+            if (unit->IsReadyForOrders(task)) {
+                dynamic_cast<TaskEscort*>(task)->IssueOrders(unit);
+            }
         }
     }
 }
@@ -145,11 +168,14 @@ TaskEscort::TaskEscort(UnitInfo* unit, ResourceID unit_type_) : Task(unit->team,
     target = unit;
     unit_type = unit_type_;
     is_escort_requested = 0;
+    attack_turn = -1;
 }
 
 TaskEscort::~TaskEscort() {}
 
-bool TaskEscort::IsUnitTransferable(UnitInfo& unit) { return (!target || target->hits == 0 || escort != unit); }
+bool TaskEscort::IsUnitTransferable(UnitInfo& unit) {
+    return (!target || target->hits == 0 || escort != unit || !IsNeeded());
+}
 
 std::string TaskEscort::WriteStatusLog() const {
     if (target) {
@@ -162,6 +188,19 @@ std::string TaskEscort::WriteStatusLog() const {
 }
 
 uint8_t TaskEscort::GetType() const { return TaskType_TaskEscort; }
+
+// an escort works while its protected unit belongs to an attack or is on its way to one, and to the end of that turn
+bool TaskEscort::IsNeeded() {
+    if (!target || target->hits == 0 || target->team != m_team) {
+        return false;
+    }
+
+    if (Task_GetAttack(&*target)) {
+        attack_turn = GameManager_TurnCounter;
+    }
+
+    return attack_turn == GameManager_TurnCounter;
+}
 
 void TaskEscort::AddUnit(UnitInfo& unit) {
     if (!escort && unit_type == unit.GetUnitType() && target) {
@@ -177,11 +216,28 @@ void TaskEscort::Init() {
     RemindTurnStart(true);
 }
 
-void TaskEscort::EndTurn() {
+// the turn start keeps the escort of a unit that may join a new attack in the same turn
+void TaskEscort::BeginTurn() { ManageEscort(false); }
+
+// a request ends with a unit or, once the escort is no longer needed, without one
+void TaskEscort::ChildComplete(Task* task) {
+    if (task->GetType() == TaskType_TaskObtainUnits) {
+        is_escort_requested = false;
+    }
+}
+
+void TaskEscort::EndTurn() { ManageEscort(true); }
+
+void TaskEscort::ManageEscort(bool is_release_allowed) {
     if (target) {
         if (target->hits > 0 && target->team == m_team) {
             if (escort) {
-                if (escort->IsReadyForOrders(this)) {
+                if (!IsNeeded()) {
+                    if (is_release_allowed && Task_GetRoot(escort->GetTask()) == this) {
+                        ReleaseEscort();
+                    }
+
+                } else if (escort->IsReadyForOrders(this)) {
                     if (escort->ammo < escort->GetBaseValues()->GetAttribute(ATTRIB_ROUNDS)) {
                         SmartPointer<Task> reload_task(new (std::nothrow) TaskReload(&*escort));
 
@@ -206,30 +262,14 @@ void TaskEscort::EndTurn() {
                 }
 
             } else {
-                if (!is_escort_requested) {
-                    if (unit_type == FIGHTER || unit_type == SP_FLAK || unit_type == FASTBOAT) {
-                        SmartList<UnitInfo>::Iterator it;
-
-                        for (it = UnitsManager_StationaryUnits.Begin(); it != UnitsManager_StationaryUnits.End();
-                             ++it) {
-                            if ((*it).team != m_team && (*it).GetUnitType() == AIRPLT) {
-                                break;
-                            }
-                        }
-
-                        if (it == UnitsManager_StationaryUnits.End()) {
-                            for (it = UnitsManager_MobileAirUnits.Begin(); it != UnitsManager_MobileAirUnits.End();
-                                 ++it) {
-                                if ((*it).team != m_team) {
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (it == UnitsManager_MobileAirUnits.End()) {
-                            return;
-                        }
+                if (!is_escort_requested && IsNeeded()) {
+                    if (TaskEscort_IsAntiAir(unit_type) && !TaskEscort_IsAirForceRecorded(m_team)) {
+                        return;
                     }
+
+                    AILOG(log, "Escort: request {} for {} id {}.",
+                          ResourceManager_GetUnit(unit_type).GetSingularName().data(),
+                          ResourceManager_GetUnit(target->GetUnitType()).GetSingularName().data(), target->GetId());
 
                     SmartPointer<TaskObtainUnits> obtain_unit_task(
                         new (std::nothrow) TaskObtainUnits(this, Point(target->grid_x, target->grid_y)));
@@ -248,6 +288,18 @@ void TaskEscort::EndTurn() {
     }
 }
 
+void TaskEscort::ReleaseEscort() {
+    SmartPointer<UnitInfo> unit(escort);
+
+    AILOG(log, "Escort: release {} id {}, {} id {} is not in an attack.",
+          ResourceManager_GetUnit(unit->GetUnitType()).GetSingularName().data(), unit->GetId(),
+          ResourceManager_GetUnit(target->GetUnitType()).GetSingularName().data(), target->GetId());
+
+    escort = nullptr;
+
+    TaskManager.ClearUnitTasksAndRemindAvailable(&*unit);
+}
+
 bool TaskEscort::Execute(UnitInfo& unit) {
     bool result;
 
@@ -257,6 +309,9 @@ bool TaskEscort::Execute(UnitInfo& unit) {
                 if (unit.speed > 0 && unit.IsReadyForOrders(this)) {
                     if (Task_RetreatFromDanger(this, &unit, CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE)) {
                         result = true;
+
+                    } else if (!IsNeeded()) {
+                        result = false;
 
                     } else if (AiAttack_EvaluateAssault(&unit, this, &MoveFinishedCallback)) {
                         result = true;
@@ -306,5 +361,56 @@ void TaskEscort::RemoveSelf() {
 void TaskEscort::RemoveUnit(UnitInfo& unit) {
     if (escort == unit) {
         escort = nullptr;
+    }
+}
+
+// the escort while it serves this task, not while it is away to reload, repair or upgrade
+UnitInfo* TaskEscort::GetEscortAtWork() {
+    if (escort && escort->hits > 0 && escort->team == m_team && Task_GetRoot(escort->GetTask()) == this) {
+        return &*escort;
+    }
+
+    return nullptr;
+}
+
+// MAX 1's escorts per unit type, except that a unit that fires at aircraft itself gets no escort that fires at aircraft
+void TaskEscort_AppendEscorts(UnitInfo* unit) {
+    ResourceID escort_types[2]{INVALID_ID, INVALID_ID};
+
+    switch (unit->GetUnitType()) {
+        case MISSLLCH:
+        case SCANNER: {
+            escort_types[0] = TANK;
+            escort_types[1] = SP_FLAK;
+        } break;
+
+        case BOMBER:
+        case AWAC:
+        case FASTBOAT:
+        case SP_FLAK: {
+            escort_types[0] = FIGHTER;
+        } break;
+    }
+
+    for (const ResourceID escort_type : escort_types) {
+        if (escort_type != INVALID_ID &&
+            !(TaskEscort_IsAntiAir(escort_type) && TaskEscort_IsAntiAir(unit->GetUnitType()))) {
+            SmartPointer<Task> escort(new (std::nothrow) TaskEscort(unit, escort_type));
+
+            TaskManager.AppendTask(*escort);
+        }
+    }
+}
+
+// the escorts at work for a unit, found through the escort tasks that the unit holds as delayed tasks
+void TaskEscort_GetEscorts(UnitInfo* unit, std::vector<UnitInfo*>& escorts) {
+    for (auto it = unit->delayed_tasks.Begin(), it_end = unit->delayed_tasks.End(); it != it_end; ++it) {
+        if ((*it).GetType() == TaskType_TaskEscort) {
+            UnitInfo* escort = dynamic_cast<TaskEscort*>(it->Get())->GetEscortAtWork();
+
+            if (escort) {
+                escorts.push_back(escort);
+            }
+        }
     }
 }

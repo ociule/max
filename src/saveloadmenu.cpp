@@ -497,7 +497,8 @@ int32_t SaveLoadMenu_MenuLoop(const MissionCategory mission_category, const bool
                                     }
                                 } break;
                                 case static_cast<uint32_t>(SmartFileFormat::V71):
-                                case static_cast<uint32_t>(SmartFileFormat::V72): {
+                                case static_cast<uint32_t>(SmartFileFormat::V72):
+                                case static_cast<uint32_t>(SmartFileFormat::V73): {
                                     /// \todo language
                                     auto mission = std::make_shared<Mission>();
 
@@ -610,7 +611,8 @@ void SaveLoadMenu_Save(const char* file_name, const char* save_name, bool play_v
     }
 
     if (Remote_IsNetworkGame) {
-        rng_seed = Remote_RngSeed;
+        /* the network lobby compares this value between the peers' copies, so it carries the units' checksum too */
+        rng_seed = Remote_RngSeed + GameManager_GetUnitsChecksum();
     } else {
         rng_seed = time(nullptr);
     }

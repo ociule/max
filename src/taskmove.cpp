@@ -44,6 +44,32 @@
 #include "unit.hpp"
 #include "units_manager.hpp"
 
+enum : int32_t {
+    TASKMOVE_WAYPOINT_NONE,
+    TASKMOVE_WAYPOINT_FOUND,
+    TASKMOVE_WAYPOINT_WAIT,
+};
+
+/* Pays the cost of a step from speed and move_fraction as a move does; false when they do not cover it.
+ */
+static bool TaskMove_PayStep(int32_t step_cost, int32_t* speed, int32_t* move_fraction) {
+    const int32_t cost = step_cost - std::min(*move_fraction, step_cost);
+    const int32_t points = (cost + 3) / 4;
+    bool result;
+
+    if (*speed > 0 && points <= *speed) {
+        *speed -= points;
+        *move_fraction = points * 4 - cost;
+
+        result = true;
+
+    } else {
+        result = false;
+    }
+
+    return result;
+}
+
 TaskMove::TaskMove(UnitInfo* unit, Task* task, uint16_t minimum_distance_, uint8_t caution_level_, Point destination,
                    void (*result_callback_)(Task* task, UnitInfo* unit, char result))
     : Task(unit->team, task, task ? task->GetPriority() : TASK_PRIORITY_ATTACK_MOBILE) {
@@ -68,6 +94,9 @@ TaskMove::TaskMove(UnitInfo* unit, Task* task, uint16_t minimum_distance_, uint8
     passenger_waypoint = destination;
     transport_waypoint = destination;
     passenger_destination = destination;
+    landing_zone_site.x = -1;
+    landing_zone_site.y = -1;
+    landing_zone_turn = 0;
 
     transporter_unit_type = INVALID_ID;
 
@@ -76,6 +105,7 @@ TaskMove::TaskMove(UnitInfo* unit, Task* task, uint16_t minimum_distance_, uint8
     finish_on_arrival = false;
     is_optional = false;
     move_order_issued = false;
+    stop_cell_searches = 0;
 }
 
 TaskMove::TaskMove(UnitInfo* unit, void (*result_callback_)(Task* task, UnitInfo* unit, char result))
@@ -93,6 +123,9 @@ TaskMove::TaskMove(UnitInfo* unit, void (*result_callback_)(Task* task, UnitInfo
     passenger_waypoint.y = -1;
     passenger_destination.x = -1;
     passenger_destination.y = -1;
+    landing_zone_site.x = -1;
+    landing_zone_site.y = -1;
+    landing_zone_turn = 0;
 
     transporter_unit_type = unit->GetParent()->GetUnitType();
 
@@ -101,6 +134,7 @@ TaskMove::TaskMove(UnitInfo* unit, void (*result_callback_)(Task* task, UnitInfo
     finish_on_arrival = false;
     is_optional = false;
     move_order_issued = false;
+    stop_cell_searches = 0;
 }
 
 TaskMove::~TaskMove() {}
@@ -249,7 +283,12 @@ bool TaskMove::Execute(UnitInfo& unit) {
                                 }
                             }
 
-                            if (FindWaypoint()) {
+                            const int32_t waypoint = FindWaypoint();
+
+                            if (waypoint == TASKMOVE_WAYPOINT_WAIT) {
+                                result = false;
+
+                            } else if (waypoint == TASKMOVE_WAYPOINT_FOUND) {
                                 if (passenger->flags & MOBILE_AIR_UNIT) {
                                     MoveAirUnit();
 
@@ -261,17 +300,7 @@ bool TaskMove::Execute(UnitInfo& unit) {
                                 } else if (!zone) {
                                     AILOG_LOG(log, "Find Direct path.");
 
-                                    PathRequest* request = new (std::nothrow) TaskPathRequest(
-                                        &*passenger, AccessModifier_SameClassBlocks, passenger_waypoint);
-
-                                    request->SetMaxCost(passenger->GetBaseValues()->GetAttribute(ATTRIB_SPEED) * 4);
-                                    request->SetCautionLevel(caution_level);
-                                    request->SetOptimizeFlag(caution_level > CAUTION_LEVEL_NONE);
-
-                                    SmartPointer<Task> find_path(new (std::nothrow) TaskFindPath(
-                                        this, request, &DirectPathResultCallback, &PathCancelCallback));
-
-                                    TaskManager.AppendTask(*find_path);
+                                    RequestDirectPath(IsStopCellSearch());
 
                                     result = true;
 
@@ -325,6 +354,8 @@ bool TaskMove::Execute(UnitInfo& unit) {
 }
 
 void TaskMove::RemoveSelf() {
+    LeaveTransport();
+
     if (passenger) {
         passenger->RemoveTask(this);
 
@@ -335,7 +366,7 @@ void TaskMove::RemoveSelf() {
         passenger = nullptr;
     }
 
-    zone = nullptr;
+    WithdrawZone();
     m_parent = nullptr;
 
     TaskManager.RemoveTask(*this);
@@ -359,7 +390,7 @@ void TaskMove::EventZoneCleared(Zone* zone_, bool status) {
 
     if (passenger) {
         if (!status && is_optional) {
-            Finished(TASKMOVE_RESULT_SUCCESS);
+            Finished(move_order_issued ? TASKMOVE_RESULT_SUCCESS : TASKMOVE_RESULT_BLOCKED);
 
         } else {
             Task_RemindMoveFinished(&*passenger, true);
@@ -422,12 +453,8 @@ void TaskMove::AttemptTransportType(ResourceID unit_type) {
 }
 
 void TaskMove::FindWaypointUsingTransport() {
-    bool keep_searching = true;
     Point site = passenger_destination;
-    Rect bounds;
     const std::vector<Point> claimed_sites = GetClaimedSites(&*passenger);
-
-    rect_init(&bounds, 0, 0, ResourceManager_MapSize.x, ResourceManager_MapSize.y);
 
     if (Access_IsAccessible(passenger->GetUnitType(), m_team, site.x, site.y, AccessModifier_SameClassBlocks) &&
         !Ai_IsDangerousLocation(&*passenger, site, CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE) &&
@@ -441,35 +468,78 @@ void TaskMove::FindWaypointUsingTransport() {
         return;
     }
 
+    if (FindDropOffNear(passenger_destination, AccessModifier_EnemySameClassBlocks, claimed_sites, &site)) {
+        passenger_destination = site;
+        destination_waypoint = site;
+
+        AILOG(log, "Drop off site for {} id {} is [{},{}].",
+              ResourceManager_GetUnit(passenger->GetUnitType()).GetSingularName().data(), passenger->GetId(),
+              site.x + 1, site.y + 1);
+    }
+}
+
+/* The nearest cell around a center, ring by ring and without the center itself, that the passenger can enter, that is
+ * safe and that no other move of the team claims.
+ */
+bool TaskMove::FindDropOffNear(Point center, uint32_t flags, const std::vector<Point>& claimed_sites, Point* site) {
+    bool keep_searching = true;
+    Point position = center;
+    Rect bounds;
+
+    rect_init(&bounds, 0, 0, ResourceManager_MapSize.x, ResourceManager_MapSize.y);
+
     for (int32_t range_limit = 2; keep_searching; range_limit += 2) {
-        --site.x;
-        ++site.y;
+        --position.x;
+        ++position.y;
         keep_searching = false;
 
         for (int32_t direction = 0; direction < 8; direction += 2) {
             for (int32_t range = 0; range < range_limit; ++range) {
-                site += DIRECTION_OFFSETS[direction];
+                position += DIRECTION_OFFSETS[direction];
 
-                if (Access_IsInsideBounds(&bounds, &site)) {
+                if (Access_IsInsideBounds(&bounds, &position)) {
                     keep_searching = true;
 
-                    if (Access_IsAccessible(passenger->GetUnitType(), m_team, site.x, site.y,
-                                            AccessModifier_EnemySameClassBlocks) &&
-                        !Ai_IsDangerousLocation(&*passenger, site, CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE) &&
-                        std::find(claimed_sites.begin(), claimed_sites.end(), site) == claimed_sites.end()) {
-                        passenger_destination = site;
-                        destination_waypoint = site;
+                    if (Access_IsAccessible(passenger->GetUnitType(), m_team, position.x, position.y, flags) &&
+                        !Ai_IsDangerousLocation(&*passenger, position, CAUTION_LEVEL_AVOID_NEXT_TURNS_FIRE) &&
+                        std::find(claimed_sites.begin(), claimed_sites.end(), position) == claimed_sites.end()) {
+                        *site = position;
 
-                        AILOG(log, "Drop off site for {} id {} is [{},{}].",
-                              ResourceManager_GetUnit(passenger->GetUnitType()).GetSingularName().data(),
-                              passenger->GetId(), site.x + 1, site.y + 1);
-
-                        return;
+                        return true;
                     }
                 }
             }
         }
     }
+
+    return false;
+}
+
+bool TaskMove::IsLandingZoneOverdue() {
+    if (landing_zone_site != passenger_destination) {
+        landing_zone_site = passenger_destination;
+        landing_zone_turn = GameManager_TurnCounter;
+    }
+
+    return GameManager_TurnCounter > landing_zone_turn + 1;
+}
+
+bool TaskMove::ChangeDropOff() {
+    Point site;
+    bool result;
+
+    if (FindDropOffNear(passenger_destination, AccessModifier_SameClassBlocks, GetClaimedSites(&*passenger), &site)) {
+        passenger_destination = site;
+
+        result = true;
+
+    } else {
+        landing_zone_turn = GameManager_TurnCounter;
+
+        result = false;
+    }
+
+    return result;
 }
 
 void TaskMove::Search(bool mode) {
@@ -499,6 +569,13 @@ void TaskMove::Search(bool mode) {
             request->EnableCachedPaths(transporter_unit_type == INVALID_ID);
         }
 
+        stop_cell_searches = 0;
+        blocked_cells.clear();
+
+        if (IsStopCellSearch()) {
+            request->SetStopCellsOnly(true);
+        }
+
         SmartPointer<Task> find_path(new (std::nothrow)
                                          TaskFindPath(this, request, &FullPathResultCallback, &PathCancelCallback));
 
@@ -510,6 +587,8 @@ void TaskMove::Search(bool mode) {
 }
 
 void TaskMove::Finished(int32_t result) {
+    LeaveTransport();
+
     if (passenger) {
         const char* result_codes[] = {"success", "already in range", "blocked", "cancelled"};
 
@@ -528,10 +607,37 @@ void TaskMove::Finished(int32_t result) {
     }
 
     passenger = nullptr;
-    zone = nullptr;
+    WithdrawZone();
     m_parent = nullptr;
 
     TaskManager.RemoveTask(*this);
+}
+
+/* A move that ends leaves the transport task it is a client of.
+ */
+void TaskMove::LeaveTransport() {
+    if (passenger) {
+        SmartList<Task> transports;
+
+        for (auto it = passenger->delayed_tasks.Begin(), it_end = passenger->delayed_tasks.End(); it != it_end; ++it) {
+            if ((*it).GetType() == TaskType_TaskTransport) {
+                transports.PushBack(*it);
+            }
+        }
+
+        for (auto it = transports.Begin(), it_end = transports.End(); it != it_end; ++it) {
+            dynamic_cast<TaskTransport*>(it->Get())->WithdrawClient(this);
+        }
+    }
+}
+
+// the clear zone task stops clearing the squares of a zone that the move no longer waits for
+void TaskMove::WithdrawZone() {
+    if (zone) {
+        AiPlayer_Teams[m_team].WithdrawZone(&*zone);
+
+        zone = nullptr;
+    }
 }
 
 void TaskMove::PathResultCallback(Task* task, PathRequest* path_request, Point destination_, GroundPath* path,
@@ -564,6 +670,27 @@ void TaskMove::FullPathResultCallback(Task* task, PathRequest* path_request, Poi
     SmartPointer<TaskMove> move(dynamic_cast<TaskMove*>(task));
 
     if (path) {
+        if (path_request->IsStopCellsOnly() && result == 0 && !path_request->GetTransporter()) {
+            std::vector<Point> blocks;
+
+            if (!move->AreStopsSafe(destination, path, path_request->GetCautionLevel(), &blocks)) {
+                if (move->stop_cell_searches < 2 && !blocks.empty()) {
+                    AILOG_LOG(log, "Search again around {} cells.", blocks.size());
+
+                    ++move->stop_cell_searches;
+                    move->blocked_cells.insert(move->blocked_cells.end(), blocks.begin(), blocks.end());
+                    move->RequestFullPath(path_request->GetCautionLevel(), true);
+
+                } else {
+                    AILOG_LOG(log, "Search again around every dangerous cell.");
+
+                    move->RequestFullPath(path_request->GetCautionLevel(), false);
+                }
+
+                return;
+            }
+        }
+
         move->path_result = result;
 
         if (path_request->GetTransporter()) {
@@ -593,16 +720,9 @@ void TaskMove::FullPathResultCallback(Task* task, PathRequest* path_request, Poi
         }
 
     } else if (path_request->GetCautionLevel() != move->caution_level) {
-        SmartPointer<Task> find_path;
-        PathRequest* request = new (std::nothrow) TaskPathRequest(
-            path_request->GetClient(), AccessModifier_EnemySameClassBlocks, path_request->GetDestination());
-
-        request->SetMinimumDistance(move->minimum_distance);
-        request->SetCautionLevel(move->caution_level);
-
-        find_path = new (std::nothrow) TaskFindPath(&*move, request, &FullPathResultCallback, &PathCancelCallback);
-
-        TaskManager.AppendTask(*find_path);
+        move->stop_cell_searches = 0;
+        move->blocked_cells.clear();
+        move->RequestFullPath(move->caution_level, move->IsStopCellSearch());
 
     } else {
         if (move->transporter_unit_type == INVALID_ID) {
@@ -617,7 +737,12 @@ void TaskMove::DirectPathResultCallback(Task* task, PathRequest* path_request, P
     AILOG(log, "Direct path result.");
 
     if (move == dynamic_cast<TaskMove*>(move->passenger->GetTask())) {
-        if (path) {
+        if (path && !move->IsDetourSafe(path_request, destination, path)) {
+            AILOG_LOG(log, "Search the detour again around every dangerous cell.");
+
+            move->RequestDirectPath(false);
+
+        } else if (path) {
             if (move->caution_level > CAUTION_LEVEL_NONE && (move->passenger->flags & MOBILE_AIR_UNIT)) {
                 AILOG_LOG(log, "Adjusting path.");
 
@@ -636,16 +761,7 @@ void TaskMove::DirectPathResultCallback(Task* task, PathRequest* path_request, P
         } else {
             AILOG_LOG(log, "Looking for alternate path.");
 
-            PathRequest* request = new (std::nothrow)
-                TaskPathRequest(&*move->passenger, AccessModifier_EnemySameClassBlocks, move->passenger_waypoint);
-
-            request->SetMaxCost(move->passenger->GetBaseValues()->GetAttribute(ATTRIB_SPEED) * 4);
-            request->SetCautionLevel(move->caution_level);
-
-            SmartPointer<Task> find_path(
-                new (std::nothrow) TaskFindPath(&*move, request, &BlockedPathResultCallback, &PathCancelCallback));
-
-            TaskManager.AppendTask(*find_path);
+            move->RequestAlternatePath(move->IsStopCellSearch());
         }
 
     } else {
@@ -660,7 +776,12 @@ void TaskMove::BlockedPathResultCallback(Task* task, PathRequest* path_request, 
     AILOG(log, "Blocked path result.");
 
     if (move == dynamic_cast<TaskMove*>(move->passenger->GetTask())) {
-        if (path) {
+        if (path && !move->IsDetourSafe(path_request, destination, path)) {
+            AILOG_LOG(log, "Search the detour again around every dangerous cell.");
+
+            move->RequestAlternatePath(false);
+
+        } else if (path) {
             SmartPointer<UnitInfo> unit;
             SmartObjectArray<PathStep> steps = path->GetSteps();
             bool flag = false;
@@ -706,6 +827,7 @@ void TaskMove::BlockedPathResultCallback(Task* task, PathRequest* path_request, 
             }
 
             if (flag) {
+                move->WithdrawZone();
                 move->zone = local_zone;
                 move->zone->SetImportance(move->is_optional);
 
@@ -850,6 +972,9 @@ void TaskMove::TranscribeTransportPath(Point site, GroundPath* path) {
     int32_t block_count = 0;
     bool flag1 = false;
     bool needs_transport = false;
+    bool has_drop_off = false;
+    std::vector<Point> cells;
+    std::vector<bool> carried;
 
     AILOG(log, "Transcribe transport path.");
 
@@ -857,29 +982,49 @@ void TaskMove::TranscribeTransportPath(Point site, GroundPath* path) {
         position.x += steps[i]->x;
         position.y += steps[i]->y;
 
-        if (Access_IsAccessible(passenger->GetUnitType(), m_team, position.x, position.y, AccessModifier_NoModifiers)) {
+        cells.push_back(position);
+        carried.push_back(
+            !Access_IsAccessible(passenger->GetUnitType(), m_team, position.x, position.y, AccessModifier_NoModifiers));
+    }
+
+    CarryDangerousStretches(site, cells, carried);
+
+    position = site;
+
+    /* the drop-off is the first cell after the last stretch the passenger cannot enter or walk across, as long as the
+     * transporter can also cross the cells between the stretches
+     */
+    for (uint32_t i = 0; i < steps.GetCount(); ++i) {
+        position.x += steps[i]->x;
+        position.y += steps[i]->y;
+
+        if (!carried[i]) {
             if (flag1) {
                 passenger_destination = position;
                 flag1 = false;
+                has_drop_off = true;
+            }
 
+            if (has_drop_off && !Access_IsAccessible(transporter_unit_type, m_team, position.x, position.y,
+                                                     AccessModifier_NoModifiers)) {
                 break;
             }
 
         } else {
-            if (!flag1) {
+            if (!needs_transport) {
                 transport_waypoint.x = position.x - steps[i]->x;
                 transport_waypoint.y = position.y - steps[i]->y;
 
-                flag1 = true;
                 needs_transport = true;
             }
 
+            flag1 = true;
             ++block_count;
         }
     }
 
     if (needs_transport) {
-        if (flag1) {
+        if (!has_drop_off) {
             AILOG_LOG(log, "No landing spot.");
 
             if (path_result) {
@@ -890,6 +1035,36 @@ void TaskMove::TranscribeTransportPath(Point site, GroundPath* path) {
             }
 
         } else {
+#if !defined(NDEBUG)
+            if (AiLog_IsEnabled()) {
+                Point cell = site;
+                int32_t blocked_after_drop_off = 0;
+                bool is_past_drop_off = false;
+
+                for (uint32_t i = 0; i < steps.GetCount(); ++i) {
+                    cell.x += steps[i]->x;
+                    cell.y += steps[i]->y;
+
+                    if (is_past_drop_off && !Access_IsAccessible(passenger->GetUnitType(), m_team, cell.x, cell.y,
+                                                                 AccessModifier_NoModifiers)) {
+                        ++blocked_after_drop_off;
+                    }
+
+                    if (cell == passenger_destination) {
+                        is_past_drop_off = true;
+                    }
+                }
+
+                AILOG_LOG(log,
+                          "Drop off site for {} id {} is [{},{}], boarding at [{},{}], destination [{},{}], {} cells "
+                          "after the drop off it cannot enter.",
+                          ResourceManager_GetUnit(passenger->GetUnitType()).GetSingularName().data(),
+                          passenger->GetId(), passenger_destination.x + 1, passenger_destination.y + 1,
+                          transport_waypoint.x + 1, transport_waypoint.y + 1, cell.x + 1, cell.y + 1,
+                          blocked_after_drop_off);
+            }
+#endif /* !defined(NDEBUG) */
+
             if (!path_result) {
                 AiPlayer_Teams[m_team].AddTransportOrder(new (std::nothrow)
                                                              TransportOrder(&*passenger, transporter_unit_type, path));
@@ -1032,11 +1207,7 @@ void TaskMove::MoveAirUnit() {
                                     AILOG_LOG(log, "Blocker is moving.");
 
                                     // the blocker moves only after the reminders, so check again in the next call
-                                    if (!IsScheduledForTurnEnd()) {
-                                        class RemindTurnEnd* reminder = new (std::nothrow) class RemindTurnEnd(*this);
-
-                                        TaskManager.AppendDeferredReminder(reminder);
-                                    }
+                                    RemindTurnEndDeferred();
 
                                     return;
 
@@ -1052,10 +1223,12 @@ void TaskMove::MoveAirUnit() {
                                         AiPlayer_Teams[m_team].ClearZone(&*zone);
                                     }
 
+                                    return;
+
                                 } else {
                                     AILOG_LOG(log, "Can't move blocker.");
 
-                                    if (step_index) {
+                                    if (step_index >= 0) {
                                         flag = false;
 
                                         break;
@@ -1078,7 +1251,7 @@ void TaskMove::MoveAirUnit() {
                                       ResourceManager_GetUnit((*it).GetUnitType()).GetSingularName().data(),
                                       (*it).GetId(), (*it).grid_x + 1, (*it).grid_y + 1);
 
-                            if (step_index) {
+                            if (step_index >= 0) {
                                 flag = false;
 
                                 break;
@@ -1195,7 +1368,8 @@ void TaskMove::FindCurrentLocation() {
         for (step_index = 1; step_index < planned_path.GetCount(); ++step_index) {
             path_step = *planned_path[step_index];
 
-            if (damage_potential_map && damage_potential_map[path_step.x][path_step.y] >= unit_hits) {
+            if (damage_potential_map && (passenger->flags & MOBILE_AIR_UNIT) &&
+                damage_potential_map[path_step.x][path_step.y] >= unit_hits) {
                 planned_path.Clear();
                 transporter_unit_type = INVALID_ID;
 
@@ -1222,22 +1396,34 @@ void TaskMove::FindCurrentLocation() {
 
             planned_path.Remove(0);
         }
+
+        if (damage_potential_map && !(passenger->flags & MOBILE_AIR_UNIT) &&
+            !IsWalkSafe(position, GetPlannedCells(), passenger->speed, passenger->move_fraction, damage_potential_map,
+                        unit_hits)) {
+            AILOG_LOG(log, "No safe stops on the path.");
+
+            planned_path.Clear();
+            transporter_unit_type = INVALID_ID;
+        }
     }
 }
 
-bool TaskMove::FindWaypoint() {
-    bool result;
+int32_t TaskMove::FindWaypoint() {
+    int32_t result;
     int32_t unit_speed = 0;
     int32_t step_cost = 0;
-    int32_t unit_hits = passenger->hits;
+    int32_t unit_hits;
+    int16_t** walk_damage_map;
 
     AILOG(log, "Find waypoint.");
 
-    if (caution_level == CAUTION_LEVEL_AVOID_ALL_DAMAGE) {
-        unit_hits = 1;
-    }
-
     SDL_assert(planned_path.GetCount() != 0);
+
+    walk_damage_map = GetWalkDamageMap(&unit_hits);
+
+    if (walk_damage_map) {
+        return FindWalkWaypoint(walk_damage_map, unit_hits);
+    }
 
     unit_speed = passenger->speed * 4;
 
@@ -1267,7 +1453,7 @@ bool TaskMove::FindWaypoint() {
         if (damage_potential_map && damage_potential_map[passenger_waypoint.x][passenger_waypoint.y] >= unit_hits) {
             AILOG_LOG(log, "[{},{}] is too dangerous.", passenger_waypoint.x + 1, passenger_waypoint.y + 1);
 
-            result = false;
+            result = TASKMOVE_WAYPOINT_NONE;
 
         } else {
             AILOG_LOG(log, "Found [{},{}].", passenger_waypoint.x + 1, passenger_waypoint.y + 1);
@@ -1275,20 +1461,412 @@ bool TaskMove::FindWaypoint() {
             passenger->move_to_grid_x = passenger_waypoint.x;
             passenger->move_to_grid_y = passenger_waypoint.y;
 
-            result = true;
+            result = TASKMOVE_WAYPOINT_FOUND;
         }
 
     } else {
         AILOG_LOG(log, "Can't enter [{},{}].", passenger_waypoint.x + 1, passenger_waypoint.y + 1);
 
-        result = false;
+        result = TASKMOVE_WAYPOINT_NONE;
     }
 
     return result;
 }
 
+/* The waypoint of the walk in this turn, which ends on the farthest safe cell in reach.
+ */
+int32_t TaskMove::FindWalkWaypoint(int16_t** damage_potential_map, int32_t unit_hits) {
+    const std::vector<Point> cells = GetPlannedCells();
+    const Point position(passenger->grid_x, passenger->grid_y);
+    const uint32_t stop = FindTurnStop(position, cells, damage_potential_map, unit_hits);
+    int32_t result;
+
+    if (stop == 0) {
+        AILOG(log, "Wait at [{},{}] for a full turn, [{},{}] is too dangerous.", position.x + 1, position.y + 1,
+              cells[0].x + 1, cells[0].y + 1);
+
+        result = TASKMOVE_WAYPOINT_WAIT;
+
+    } else {
+        passenger_waypoint = cells[stop - 1];
+
+        if (Access_IsAccessible(passenger->GetUnitType(), m_team, passenger_waypoint.x, passenger_waypoint.y,
+                                AccessModifier_EnemySameClassBlocks)) {
+            AILOG(log, "Found [{},{}].", passenger_waypoint.x + 1, passenger_waypoint.y + 1);
+
+            passenger->move_to_grid_x = passenger_waypoint.x;
+            passenger->move_to_grid_y = passenger_waypoint.y;
+
+            result = TASKMOVE_WAYPOINT_FOUND;
+
+        } else {
+            AILOG(log, "Can't enter [{},{}].", passenger_waypoint.x + 1, passenger_waypoint.y + 1);
+
+            result = TASKMOVE_WAYPOINT_NONE;
+        }
+    }
+
+    return result;
+}
+
+std::vector<Point> TaskMove::GetPlannedCells() const {
+    std::vector<Point> cells;
+
+    for (uint32_t i = 0; i < planned_path.GetCount(); ++i) {
+        cells.push_back(*planned_path[i]);
+    }
+
+    return cells;
+}
+
+int16_t** TaskMove::GetWalkDamageMap(int32_t* unit_hits) {
+    int16_t** result;
+
+    *unit_hits = (caution_level == CAUTION_LEVEL_AVOID_ALL_DAMAGE) ? 1 : passenger->hits;
+
+    if (caution_level > CAUTION_LEVEL_NONE && !(passenger->flags & MOBILE_AIR_UNIT)) {
+        result = AiPlayer_Teams[m_team].GetDamagePotentialMap(&*passenger, caution_level);
+
+    } else {
+        result = nullptr;
+    }
+
+    return result;
+}
+
+uint32_t TaskMove::FindStop(Point start, const std::vector<Point>& cells, uint32_t begin, int32_t speed,
+                            int32_t move_fraction, int16_t** damage_potential_map, int32_t unit_hits, bool* has_speed) {
+    Point position = start;
+    uint32_t stop = begin;
+
+    *has_speed = speed > 0;
+
+    for (uint32_t i = begin; i < cells.size(); ++i) {
+        int32_t step_cost = Access_IsAccessible(passenger->GetUnitType(), m_team, cells[i].x, cells[i].y,
+                                                AccessModifier_EnemySameClassBlocks);
+
+        if (cells[i].x != position.x && cells[i].y != position.y) {
+            step_cost = (step_cost * 3) / 2;
+        }
+
+        if (!TaskMove_PayStep(step_cost, &speed, &move_fraction) ||
+            !AiPlayer_Teams[m_team].IsPassable(damage_potential_map, unit_hits, cells[i])) {
+            break;
+        }
+
+        if (damage_potential_map[cells[i].x][cells[i].y] < unit_hits) {
+            stop = i + 1;
+            *has_speed = speed > 0;
+        }
+
+        position = cells[i];
+    }
+
+    return stop;
+}
+
+uint32_t TaskMove::FindTurnStop(Point start, const std::vector<Point>& cells, int16_t** damage_potential_map,
+                                int32_t unit_hits) {
+    bool has_speed;
+    uint32_t stop = FindStop(start, cells, 0, passenger->speed, passenger->move_fraction, damage_potential_map,
+                             unit_hits, &has_speed);
+
+    if (stop < cells.size() && has_speed && damage_potential_map[cells[stop].x][cells[stop].y] < unit_hits) {
+        ++stop;
+    }
+
+    return stop;
+}
+
+GroundPath* TaskMove::CutAtTurnStop(GroundPath* path) {
+    int32_t unit_hits;
+    int16_t** damage_potential_map = GetWalkDamageMap(&unit_hits);
+    GroundPath* result = path;
+
+    if (damage_potential_map) {
+        SmartObjectArray<PathStep> steps = path->GetSteps();
+        const Point position(passenger->grid_x, passenger->grid_y);
+        std::vector<Point> cells;
+        Point site = position;
+        bool is_dangerous = false;
+
+        for (uint32_t i = 0; i < steps.GetCount(); ++i) {
+            site.x += steps[i]->x;
+            site.y += steps[i]->y;
+
+            cells.push_back(site);
+
+            if (damage_potential_map[site.x][site.y] >= unit_hits) {
+                is_dangerous = true;
+            }
+        }
+
+        if (is_dangerous) {
+            const uint32_t stop = FindTurnStop(position, cells, damage_potential_map, unit_hits);
+
+            if (stop == 0) {
+                AILOG(log, "Wait at [{},{}] for a full turn, [{},{}] is too dangerous.", position.x + 1,
+                      position.y + 1, cells[0].x + 1, cells[0].y + 1);
+
+                result = nullptr;
+
+            } else if (stop < cells.size()) {
+                AILOG(log, "Walk this turn to [{},{}].", cells[stop - 1].x + 1, cells[stop - 1].y + 1);
+
+                result = new (std::nothrow) GroundPath(cells[stop - 1].x, cells[stop - 1].y);
+
+                for (uint32_t i = 0; i < stop; ++i) {
+                    result->AddStep(steps[i]->x, steps[i]->y);
+                }
+
+                passenger_waypoint = cells[stop - 1];
+            }
+        }
+    }
+
+    return result;
+}
+
+uint32_t TaskMove::PlanWalk(Point start, const std::vector<Point>& cells, int32_t speed, int32_t move_fraction,
+                            int16_t** damage_potential_map, int32_t unit_hits, std::vector<uint32_t>* stops) {
+    const int32_t full_speed = passenger->GetBaseValues()->GetAttribute(ATTRIB_SPEED);
+    bool may_wait = speed < full_speed && damage_potential_map[start.x][start.y] < unit_hits;
+    uint32_t stop = 0;
+    bool has_speed;
+    bool is_dangerous = false;
+
+    for (uint32_t i = 0; i < cells.size() && !is_dangerous; ++i) {
+        is_dangerous = damage_potential_map[cells[i].x][cells[i].y] >= unit_hits;
+    }
+
+    if (!is_dangerous) {
+        return cells.size();
+    }
+
+    while (stop < cells.size()) {
+        const uint32_t next_stop = FindStop(stop > 0 ? cells[stop - 1] : start, cells, stop, speed, move_fraction,
+                                            damage_potential_map, unit_hits, &has_speed);
+
+        if (next_stop == stop && !may_wait) {
+            return stop;
+        }
+
+        stop = next_stop;
+        speed = full_speed;
+        move_fraction = 0;
+        may_wait = false;
+
+        if (stops) {
+            stops->push_back(stop);
+        }
+    }
+
+    return stop;
+}
+
+bool TaskMove::IsWalkSafe(Point start, const std::vector<Point>& cells, int32_t speed, int32_t move_fraction,
+                          int16_t** damage_potential_map, int32_t unit_hits) {
+    return PlanWalk(start, cells, speed, move_fraction, damage_potential_map, unit_hits, nullptr) == cells.size();
+}
+
+bool TaskMove::AreStopsSafe(Point site, GroundPath* path, int32_t caution, std::vector<Point>* blocks) {
+    SmartObjectArray<PathStep> steps = path->GetSteps();
+    int16_t** damage_potential_map = AiPlayer_Teams[m_team].GetDamagePotentialMap(&*passenger, caution);
+    const int32_t unit_hits = (caution == CAUTION_LEVEL_AVOID_ALL_DAMAGE) ? 1 : passenger->hits;
+    std::vector<Point> cells;
+    std::vector<uint32_t> stops;
+    Point position = site;
+    uint32_t walked;
+
+    for (uint32_t i = 0; i < steps.GetCount(); ++i) {
+        position.x += steps[i]->x;
+        position.y += steps[i]->y;
+
+        cells.push_back(position);
+
+        if (Access_GetSquaredDistance(position, destination_waypoint) <= minimum_distance) {
+            break;
+        }
+    }
+
+    if (!damage_potential_map || cells.empty()) {
+        return true;
+    }
+
+    walked = PlanWalk(site, cells, passenger->speed, passenger->move_fraction, damage_potential_map, unit_hits, &stops);
+
+    if (walked < cells.size()) {
+        for (uint32_t i = walked; i < cells.size() && damage_potential_map[cells[i].x][cells[i].y] >= unit_hits; ++i) {
+            blocks->push_back(cells[i]);
+        }
+
+        AILOG(log, "Move: no safe stop after [{},{}].", cells[walked].x + 1, cells[walked].y + 1);
+
+        return false;
+    }
+
+    if (!stops.empty()) {
+        const int32_t reveal = AiPlayer_Teams[m_team].FindRevealCell(&*passenger, cells);
+
+        if (reveal >= 0) {
+            int16_t** reaction_map =
+                AiPlayer_Teams[m_team].GetDamagePotentialMap(&*passenger, CAUTION_LEVEL_AVOID_REACTION_FIRE);
+            uint32_t turn_end = cells.size();
+
+            for (uint32_t stop : stops) {
+                if (stop > static_cast<uint32_t>(reveal)) {
+                    turn_end = stop;
+
+                    break;
+                }
+            }
+
+            if (reaction_map) {
+                for (uint32_t i = reveal; i < turn_end; ++i) {
+                    if (reaction_map[cells[i].x][cells[i].y] < passenger->hits) {
+                        return true;
+                    }
+                }
+
+                for (uint32_t i = reveal; i < turn_end; ++i) {
+                    blocks->push_back(cells[i]);
+                }
+
+                AILOG(log, "Move: the halt on enemy sight at [{},{}] has no safe cell.", cells[reveal].x + 1,
+                      cells[reveal].y + 1);
+
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+bool TaskMove::IsStopCellSearch() const {
+    return caution_level > CAUTION_LEVEL_NONE && !(passenger->flags & MOBILE_AIR_UNIT);
+}
+
+void TaskMove::RequestFullPath(int32_t caution, bool stop_cells_only) {
+    PathRequest* request =
+        new (std::nothrow) TaskPathRequest(&*passenger, AccessModifier_EnemySameClassBlocks, destination_waypoint);
+
+    request->SetMinimumDistance(minimum_distance);
+    request->SetCautionLevel(caution);
+
+    if (stop_cells_only) {
+        request->SetStopCellsOnly(true);
+        request->SetBlockedCells(blocked_cells);
+    }
+
+    SmartPointer<Task> find_path(new (std::nothrow)
+                                     TaskFindPath(this, request, &FullPathResultCallback, &PathCancelCallback));
+
+    TaskManager.AppendTask(*find_path);
+}
+
+void TaskMove::RequestDirectPath(bool stop_cells_only) {
+    PathRequest* request =
+        new (std::nothrow) TaskPathRequest(&*passenger, AccessModifier_SameClassBlocks, passenger_waypoint);
+
+    request->SetMaxCost(passenger->GetBaseValues()->GetAttribute(ATTRIB_SPEED) * 4);
+    request->SetCautionLevel(caution_level);
+    request->SetOptimizeFlag(caution_level > CAUTION_LEVEL_NONE);
+
+    if (stop_cells_only) {
+        request->SetStopCellsOnly(true);
+    }
+
+    SmartPointer<Task> find_path(new (std::nothrow)
+                                     TaskFindPath(this, request, &DirectPathResultCallback, &PathCancelCallback));
+
+    TaskManager.AppendTask(*find_path);
+}
+
+void TaskMove::RequestAlternatePath(bool stop_cells_only) {
+    PathRequest* request =
+        new (std::nothrow) TaskPathRequest(&*passenger, AccessModifier_EnemySameClassBlocks, passenger_waypoint);
+
+    request->SetMaxCost(passenger->GetBaseValues()->GetAttribute(ATTRIB_SPEED) * 4);
+    request->SetCautionLevel(caution_level);
+
+    if (stop_cells_only) {
+        request->SetStopCellsOnly(true);
+    }
+
+    SmartPointer<Task> find_path(new (std::nothrow)
+                                     TaskFindPath(this, request, &BlockedPathResultCallback, &PathCancelCallback));
+
+    TaskManager.AppendTask(*find_path);
+}
+
+bool TaskMove::IsDetourSafe(PathRequest* request, Point site, GroundPath* path) {
+    std::vector<Point> blocks;
+
+    return !request->IsStopCellsOnly() || AreStopsSafe(site, path, request->GetCautionLevel(), &blocks);
+}
+
+void TaskMove::CarryDangerousStretches(Point site, const std::vector<Point>& cells, std::vector<bool>& carried) {
+    int32_t unit_hits;
+    int16_t** damage_potential_map = GetWalkDamageMap(&unit_hits);
+
+    if (damage_potential_map) {
+        const int32_t full_speed = passenger->GetBaseValues()->GetAttribute(ATTRIB_SPEED);
+        uint32_t begin = 0;
+
+        while (begin < cells.size()) {
+            if (carried[begin] || damage_potential_map[cells[begin].x][cells[begin].y] < unit_hits) {
+                ++begin;
+
+            } else {
+                uint32_t end = begin;
+                bool is_carriable = true;
+
+                for (; end < cells.size() && !carried[end] &&
+                       damage_potential_map[cells[end].x][cells[end].y] >= unit_hits;
+                     ++end) {
+                    if (!Access_IsAccessible(transporter_unit_type, m_team, cells[end].x, cells[end].y,
+                                             AccessModifier_NoModifiers)) {
+                        is_carriable = false;
+                    }
+                }
+
+                if (end < cells.size() && is_carriable) {
+                    bool is_walkable = false;
+
+                    if (!carried[end] && (begin == 0 || !carried[begin - 1])) {
+                        const std::vector<Point> crossing(cells.begin() + begin, cells.begin() + end + 1);
+
+                        is_walkable = IsWalkSafe(begin > 0 ? cells[begin - 1] : site, crossing, full_speed, 0,
+                                                 damage_potential_map, unit_hits);
+                    }
+
+                    if (!is_walkable) {
+                        AILOG(log, "[{},{}] to [{},{}] is too dangerous to walk across.", cells[begin].x + 1,
+                              cells[begin].y + 1, cells[end - 1].x + 1, cells[end - 1].y + 1);
+
+                        for (uint32_t i = begin; i < end; ++i) {
+                            carried[i] = true;
+                        }
+                    }
+                }
+
+                begin = end;
+            }
+        }
+    }
+}
+
 void TaskMove::MoveUnit(GroundPath* path) {
     if (passenger->IsReadyForOrders(this) && path && GameManager_IsActiveTurn(m_team)) {
+        SmartPointer<GroundPath> turn_path(CutAtTurnStop(path));
+
+        if (!turn_path) {
+            return;
+        }
+
+        path = &*turn_path;
+
         AILOG(log, "Moving unit to [{},{}].", passenger_waypoint.x + 1, passenger_waypoint.y + 1);
 
         if (caution_level > CAUTION_LEVEL_NONE && Task_ShouldReserveShot(&*passenger, passenger_waypoint)) {
@@ -1301,6 +1879,10 @@ void TaskMove::MoveUnit(GroundPath* path) {
             int32_t step_cost = 0;
             SmartObjectArray<PathStep> steps = path->GetSteps();
             uint32_t step_index;
+            int32_t unit_hits;
+            int16_t** damage_potential_map = GetWalkDamageMap(&unit_hits);
+            Point safe_position = position;
+            uint32_t safe_step_count = 0;
 
             for (step_index = 0; step_index < steps.GetCount(); ++step_index) {
                 site.x = position.x + steps[step_index]->x;
@@ -1320,9 +1902,33 @@ void TaskMove::MoveUnit(GroundPath* path) {
                 }
 
                 position = site;
+
+                if (damage_potential_map && damage_potential_map[position.x][position.y] < unit_hits) {
+                    safe_position = position;
+                    safe_step_count = step_index + 1;
+                }
             }
 
-            if (step_index > 0) {
+            if (step_index > 0 && damage_potential_map &&
+                (damage_potential_map[position.x][position.y] >= unit_hits ||
+                 (step_index < steps.GetCount() && step_cost && damage_potential_map[site.x][site.y] >= unit_hits))) {
+                if (safe_step_count == 0) {
+                    passenger->speed = speed;
+
+                    return;
+                }
+
+                path = new (std::nothrow) GroundPath(safe_position.x, safe_position.y);
+
+                for (uint32_t i = 0; i < safe_step_count; ++i) {
+                    path->AddStep(steps[i]->x, steps[i]->y);
+                }
+
+                AILOG_LOG(log, "New waypoint [{},{}] short of danger.", safe_position.x + 1, safe_position.y + 1);
+
+                passenger_waypoint = safe_position;
+
+            } else if (step_index > 0) {
                 if ((position.x != passenger_waypoint.x || position.y != passenger_waypoint.y) &&
                     !(passenger->flags & MOBILE_AIR_UNIT) && steps.GetCount() > step_index) {
                     path = new (std::nothrow) GroundPath(position.x, position.y);

@@ -21,7 +21,9 @@
 
 #include "access.hpp"
 
+#include <algorithm>
 #include <array>
+#include <vector>
 
 #include "ai.hpp"
 #include "ailog.hpp"
@@ -53,6 +55,25 @@ static const SmartList<UnitInfo>* Access_UnitsLists[] = {&UnitsManager_MobileLan
                                                          &UnitsManager_StationaryUnits, &UnitsManager_GroundCoverUnits,
                                                          &UnitsManager_ParticleUnits};
 
+static SmartList<UnitInfo>* const Access_ReactorLists[] = {&UnitsManager_MobileLandSeaUnits,
+                                                           &UnitsManager_MobileAirUnits, &UnitsManager_StationaryUnits};
+
+struct AccessHaltReactor {
+    UnitInfo* unit;
+    int32_t range;
+    int32_t damage;
+};
+
+struct AccessHaltMover {
+    UnitInfo* unit;
+    std::vector<Point> cells;
+    std::vector<AccessHaltReactor> reactors;
+};
+
+static void Access_EmergencyStop(UnitInfo* unit);
+static void Access_AddHaltMover(UnitInfo* unit, std::vector<AccessHaltMover>& movers);
+static bool Access_IsDeadlyHaltCell(const AccessHaltMover& mover, Point cell);
+static void Access_HaltOnEnemySight(UnitInfo* unit);
 static bool Access_UpdateGroupSpeed(UnitInfo* unit);
 static bool Access_IsValidAttackTargetTypeEx(ResourceID attacker, ResourceID target, uint32_t target_flags);
 static bool Access_IsValidAttackTargetEx(ResourceID attacker, ResourceID target, uint32_t target_flags, Point point);
@@ -126,7 +147,8 @@ uint32_t Access_IsAccessible(ResourceID unit_type, uint16_t team, int32_t grid_x
                 // the end node must be cached in case Hash_MapHash.Remove() deletes the list
                 for (auto it = units->Begin(), it_end = units->End(); it != it_end; ++it) {
                     if ((*it).IsVisibleToTeam(team) || (flags & AccessModifier_IgnoreVisibility) ||
-                        ((*it).IsDetectedByTeam(team) && ((*it).flags & STATIONARY))) {
+                        ((*it).IsDetectedByTeam(team) && ((*it).flags & STATIONARY)) ||
+                        (*it).IsBuildSiteVisibleToTeam(team)) {
                         if ((*it).GetOrder() != ORDER_IDLE || ((*it).flags & STATIONARY)) {
                             if (unit_flags & MOBILE_AIR_UNIT) {
                                 if ((flags & AccessModifier_SameClassBlocks) ||
@@ -142,8 +164,9 @@ uint32_t Access_IsAccessible(ResourceID unit_type, uint16_t team, int32_t grid_x
                                         return 0;
                                     }
 
-                                    // Block landed air units (not hovering) for land/sea pathfinders
-                                    if (((*it).flags & MOBILE_AIR_UNIT) && !((*it).flags & HOVERING)) {
+                                    // landed air units and air transports lowering a unit block land and sea units
+                                    if (((*it).flags & MOBILE_AIR_UNIT) &&
+                                        (!((*it).flags & HOVERING) || UnitsManager_IsLoweringUnit(it->Get()))) {
                                         return 0;
                                     }
                                 }
@@ -156,6 +179,10 @@ uint32_t Access_IsAccessible(ResourceID unit_type, uint16_t team, int32_t grid_x
                                 }
 
                                 if ((*it).flags & STATIONARY) {
+                                    if (Access_IsBlockingStationaryUnit(*it, team)) {
+                                        return 0;
+                                    }
+
                                     switch ((*it).GetUnitType()) {
                                         case ROAD: {
                                             if (unit_type == ROAD) {
@@ -191,13 +218,6 @@ uint32_t Access_IsAccessible(ResourceID unit_type, uint16_t team, int32_t grid_x
                                             }
                                         } break;
 
-                                        case LANDMINE:
-                                        case SEAMINE: {
-                                            if ((*it).team != team && (*it).IsDetectedByTeam(team)) {
-                                                return 0;
-                                            }
-                                        } break;
-
                                         case LRGRUBLE:
                                         case SMLRUBLE: {
                                             surface_type = SURFACE_TYPE_LAND;
@@ -225,16 +245,9 @@ uint32_t Access_IsAccessible(ResourceID unit_type, uint16_t team, int32_t grid_x
 
                                         } break;
 
-                                        case WALDO: {
-                                        } break;
-
                                         case WTRPLTFM: {
                                             surface_type = SURFACE_TYPE_LAND;
                                             result = 4;
-                                        } break;
-
-                                        default: {
-                                            return 0;
                                         } break;
                                     }
                                 }
@@ -406,7 +419,8 @@ int32_t Access_GetApproximateDistance(UnitInfo* unit1, UnitInfo* unit2) {
     return Access_GetApproximateDistance(unit1->grid_x - unit2->grid_x, unit1->grid_y - unit2->grid_y);
 }
 
-bool Access_IsWithinAttackRange(UnitInfo* unit, int32_t grid_x, int32_t grid_y, int32_t attack_range) {
+static bool Access_IsWithinAttackRange(ResourceID unit_type, Point cell, Point pixel, int32_t grid_x, int32_t grid_y,
+                                       int32_t attack_range) {
     int32_t distance_x;
     int32_t distance_y;
     int32_t distance;
@@ -416,14 +430,14 @@ bool Access_IsWithinAttackRange(UnitInfo* unit, int32_t grid_x, int32_t grid_y, 
 
     attack_range *= 64;
     attack_range *= attack_range;
-    distance_x = (grid_x - unit->grid_x) * 64;
-    distance_y = (grid_y - unit->grid_y) * 64;
+    distance_x = (grid_x - cell.x) * 64;
+    distance_y = (grid_y - cell.y) * 64;
     distance = distance_x * distance_x + distance_y * distance_y;
 
     if (distance > attack_range) {
         result = false;
     } else {
-        if (unit->GetUnitType() != SUBMARNE && unit->GetUnitType() != CORVETTE) {
+        if (unit_type != SUBMARNE && unit_type != CORVETTE) {
             result = true;
         } else {
             distance = std::max(labs(distance_x), labs(distance_y)) / 64;
@@ -431,8 +445,8 @@ bool Access_IsWithinAttackRange(UnitInfo* unit, int32_t grid_x, int32_t grid_y, 
             if (distance > 0) {
                 ratio_x = (distance_x << 16) / distance;
                 ratio_y = (distance_y << 16) / distance;
-                distance_x = ratio_x + (unit->x << 16);
-                distance_y = ratio_y + (unit->y << 16);
+                distance_x = ratio_x + (pixel.x << 16);
+                distance_y = ratio_y + (pixel.y << 16);
 
                 for (; --distance; distance_x += ratio_x, distance_y += ratio_y) {
                     uint8_t surface_type;
@@ -453,6 +467,17 @@ bool Access_IsWithinAttackRange(UnitInfo* unit, int32_t grid_x, int32_t grid_y, 
     }
 
     return result;
+}
+
+bool Access_IsWithinAttackRange(UnitInfo* unit, int32_t grid_x, int32_t grid_y, int32_t attack_range) {
+    return Access_IsWithinAttackRange(unit->GetUnitType(), Point(unit->grid_x, unit->grid_y), Point(unit->x, unit->y),
+                                      grid_x, grid_y, attack_range);
+}
+
+bool Access_IsWithinAttackRange(ResourceID unit_type, Point cell, int32_t grid_x, int32_t grid_y,
+                                int32_t attack_range) {
+    return Access_IsWithinAttackRange(unit_type, cell, Point(cell.x * 64 + 32, cell.y * 64 + 32), grid_x, grid_y,
+                                      attack_range);
 }
 
 bool Access_FindReachableSpot(ResourceID unit_type, UnitInfo* unit, int16_t* grid_x, int16_t* grid_y, int32_t range,
@@ -538,6 +563,12 @@ uint32_t Access_GetAttackTargetGroup(UnitInfo* unit) {
 bool Access_IsVisibleOnHeatMap(UnitInfo* const unit, const uint16_t team) {
     return UnitsManager_TeamInfo[team].heat_map && UnitsManager_TeamInfo[team].heat_map->IsVisible(unit);
 }
+
+// a unit whose scan also finds units under water
+bool Access_IsStealthSeaDetector(ResourceID unit_type) { return unit_type == CORVETTE; }
+
+// a unit whose scan also finds commandos
+bool Access_IsStealthLandDetector(ResourceID unit_type) { return unit_type == COMMANDO || unit_type == INFANTRY; }
 
 uint32_t Access_OnCellRevealed(const UnitInfo* unit, int32_t grid_x, int32_t grid_y) {
     const uint16_t team = unit->team;
@@ -650,7 +681,7 @@ uint32_t Access_UpdateMapStatusAddUnit(UnitInfo* unit, int32_t grid_x, int32_t g
     heat_map->Add(unit, grid_x, grid_y, &revealed_target_class);
 
     // Accumulate target classes for sea stealth transition (callout already spotted units)
-    if (unit->GetUnitType() == CORVETTE && sea_stealth_was_zero) {
+    if (Access_IsStealthSeaDetector(unit->GetUnitType()) && sea_stealth_was_zero) {
         const auto units = Hash_MapHash[Point(grid_x, grid_y)];
 
         if (units) {
@@ -663,7 +694,7 @@ uint32_t Access_UpdateMapStatusAddUnit(UnitInfo* unit, int32_t grid_x, int32_t g
     }
 
     // Accumulate target classes for land stealth transition (callout already spotted units)
-    if ((unit->GetUnitType() == COMMANDO || unit->GetUnitType() == INFANTRY) && land_stealth_was_zero) {
+    if (Access_IsStealthLandDetector(unit->GetUnitType()) && land_stealth_was_zero) {
         const auto units = Hash_MapHash[Point(grid_x, grid_y)];
 
         if (units) {
@@ -759,6 +790,107 @@ uint32_t Access_GetTargetClass(UnitInfo* unit) {
     return result;
 }
 
+void Access_EmergencyStop(UnitInfo* unit) {
+    UnitEventEmergencyStop* unit_event = new (std::nothrow) UnitEventEmergencyStop(unit);
+
+    UnitEvent_UnitEvents.PushBack(*unit_event);
+
+    unit->emergency_stop_queued = true;
+}
+
+void Access_AddHaltMover(UnitInfo* unit, std::vector<AccessHaltMover>& movers) {
+    if (unit->GetOrder() == ORDER_MOVE && unit->path != nullptr &&
+        (unit->GetOrderState() == ORDER_STATE_IN_PROGRESS || unit->GetOrderState() == ORDER_STATE_IN_TRANSITION)) {
+        AccessHaltMover mover;
+
+        mover.unit = unit;
+
+        unit->path->GetCells(unit, mover.cells);
+
+        for (SmartList<UnitInfo>* units : Access_ReactorLists) {
+            for (auto it = units->Begin(), it_end = units->End(); it != it_end; ++it) {
+                const int32_t damage = UnitsManager_GetReactionDamage(it->Get(), unit);
+
+                if (damage > 0) {
+                    mover.reactors.push_back({it->Get(), (*it).GetBaseValues()->GetAttribute(ATTRIB_RANGE), damage});
+                }
+            }
+        }
+
+        movers.push_back(std::move(mover));
+    }
+}
+
+bool Access_IsDeadlyHaltCell(const AccessHaltMover& mover, Point cell) {
+    int32_t damage = 0;
+
+    for (const AccessHaltReactor& reactor : mover.reactors) {
+        if (Access_IsWithinAttackRange(reactor.unit, cell.x, cell.y, reactor.range) &&
+            Access_IsValidAttackTarget(reactor.unit, mover.unit, cell)) {
+            damage += reactor.damage;
+
+            if (damage >= mover.unit->hits) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+void Access_HaltOnEnemySight(UnitInfo* unit) {
+    std::vector<AccessHaltMover> movers;
+    size_t last_index = 0;
+    size_t halt_index = 0;
+
+    if (unit->GetUnitList()) {
+        for (auto it = unit->GetUnitList()->Begin(), it_end = unit->GetUnitList()->End(); it != it_end; ++it) {
+            Access_AddHaltMover(it->Get(), movers);
+        }
+
+    } else {
+        Access_AddHaltMover(unit, movers);
+    }
+
+    for (const AccessHaltMover& mover : movers) {
+        last_index = std::max(last_index, mover.cells.size() - 1);
+    }
+
+    for (size_t index = 0; index <= last_index; ++index) {
+        bool is_safe = true;
+
+        for (const AccessHaltMover& mover : movers) {
+            if (Access_IsDeadlyHaltCell(mover, mover.cells[std::min(index, mover.cells.size() - 1)])) {
+                is_safe = false;
+                break;
+            }
+        }
+
+        if (is_safe) {
+            halt_index = index;
+            break;
+        }
+    }
+
+    for (const AccessHaltMover& mover : movers) {
+        if (halt_index > 0 && halt_index < mover.cells.size() - 1) {
+            AILOG(log, "Access: {} at [{},{}] halts at [{},{}].",
+                  ResourceManager_GetUnit(mover.unit->GetUnitType()).GetSingularName().data(), mover.unit->grid_x + 1,
+                  mover.unit->grid_y + 1, mover.cells[halt_index].x + 1, mover.cells[halt_index].y + 1);
+
+            mover.unit->path->SetHaltCell(mover.cells[halt_index]);
+
+        } else if (halt_index > 0) {
+            mover.unit->path->ClearHaltCell();
+
+        } else {
+            mover.unit->path->ClearHaltCell();
+
+            Access_EmergencyStop(mover.unit);
+        }
+    }
+}
+
 void Access_UpdateMapStatus(UnitInfo* unit, bool mode) {
     if (unit->GetOrder() != ORDER_DISABLE) {
         if ((unit->GetUnitType() == SURVEYOR || unit->GetUnitType() == MINELAYR || unit->GetUnitType() == SEAMNLYR ||
@@ -824,10 +956,14 @@ void Access_UpdateMapStatus(UnitInfo* unit, bool mode) {
                     }
                 }
 
+                bool is_halt_evaluated = false;
+
                 if (enemy_target_class != TARGET_CLASS_NONE &&
-                    (UnitsManager_TeamInfo[unit->team].team_type == TEAM_TYPE_PLAYER ||
-                     UnitsManager_TeamInfo[unit->team].team_type == TEAM_TYPE_COMPUTER) &&
-                    unit->GetOrder() != ORDER_AWAIT && ResourceManager_GetSettings()->GetNumericValue("enemy_halt")) {
+                    (UnitsManager_TeamInfo[unit->team].team_type == TEAM_TYPE_COMPUTER ||
+                     ((UnitsManager_TeamInfo[unit->team].team_type == TEAM_TYPE_PLAYER ||
+                       UnitsManager_TeamInfo[unit->team].team_type == TEAM_TYPE_REMOTE) &&
+                      UnitsManager_TeamInfo[unit->team].enemy_halt)) &&
+                    unit->GetOrder() != ORDER_AWAIT) {
                     uint32_t friendly_target_class = Access_GetTargetClass(unit);
 
                     if (unit->GetUnitList()) {
@@ -842,29 +978,17 @@ void Access_UpdateMapStatus(UnitInfo* unit, bool mode) {
                               ResourceManager_GetUnit(unit->GetUnitType()).GetSingularName().data(), unit->grid_x + 1,
                               unit->grid_y + 1);
 
-                        if (unit->GetUnitList()) {
-                            for (auto it = unit->GetUnitList()->Begin(), it_end = unit->GetUnitList()->End();
-                                 it != it_end; ++it) {
-                                UnitEventEmergencyStop* unit_event =
-                                    new (std::nothrow) UnitEventEmergencyStop(it->Get());
+                        Access_HaltOnEnemySight(unit);
 
-                                UnitEvent_UnitEvents.PushBack(*unit_event);
-
-                                if (Remote_IsNetworkGame) {
-                                    Remote_SendNetPacket_50(it->Get());
-                                }
-                            }
-
-                        } else {
-                            UnitEventEmergencyStop* unit_event = new (std::nothrow) UnitEventEmergencyStop(unit);
-
-                            UnitEvent_UnitEvents.PushBack(*unit_event);
-
-                            if (Remote_IsNetworkGame) {
-                                Remote_SendNetPacket_50(unit);
-                            }
-                        }
+                        is_halt_evaluated = true;
                     }
+                }
+
+                if (!is_halt_evaluated && mode && unit->path != nullptr &&
+                    unit->path->IsHaltCell(Point(unit->grid_x, unit->grid_y))) {
+                    unit->path->ClearHaltCell();
+
+                    Access_EmergencyStop(unit);
                 }
             }
         }
@@ -1128,26 +1252,130 @@ bool Access_IsTeamInUnitLists(uint16_t team) {
            Access_IsTeamInUnitList(team, UnitsManager_StationaryUnits);
 }
 
-UnitInfo* Access_GetSelectableUnit(UnitInfo* unit, int32_t grid_x, int32_t grid_y) {
-    UnitInfo* unit2;
+/* Whether a click may select the unit for the team: a selectable unit on the map that the team sees, and for another
+ * team's unit one that is not exploding.
+ */
+static bool Access_IsCellSelectionCandidate(UnitInfo& unit, uint16_t team) {
+    bool result = (unit.flags & SELECTABLE) && unit.GetOrder() != ORDER_IDLE;
 
-    Hash_MapHash.Remove(unit);
-    Hash_MapHash.Add(unit, true);
+    if (result && unit.team != team) {
+        result = (unit.IsVisibleToTeam(team) || GameManager_MaxSpy) && unit.GetOrder() != ORDER_EXPLODE &&
+                 unit.GetOrderState() != ORDER_STATE_DESTROY;
 
-    unit2 = Access_GetActiveUnitWithFlags(grid_x, grid_y, SELECTABLE);
+    } else if (result) {
+        result = unit.GetId() != UnitInfo::NO_ID;
+    }
 
-    if (unit2) {
-        if (unit2->GetOrder() == ORDER_IDLE || (unit2->flags & GROUND_COVER)) {
-            unit2 = unit;
-        }
+    return result;
+}
 
-        if (unit == unit2) {
-            Hash_MapHash.Remove(unit);
-            Hash_MapHash.Add(unit);
+/* Ground cover that units stand on: everything but mines.
+ */
+static bool Access_IsCarryingCover(const UnitInfo& unit) {
+    return (unit.flags & GROUND_COVER) && unit.GetUnitType() != LANDMINE && unit.GetUnitType() != SEAMINE;
+}
+
+/* The units of a cell that clicks select for the team, in the order of the clicks. The team's units come first, then
+ * the other teams' units, then ground cover. The team's own ground cover is left out while a unit the team sees stands
+ * on it, so a bridge, water platform, road or landing pad that carries a unit cannot be selected and blown up. The map
+ * hash keeps its order: every machine of a network game simulates from it.
+ */
+static std::vector<UnitInfo*> Access_GetCellSelectionUnits(int32_t grid_x, int32_t grid_y, uint16_t team) {
+    std::vector<UnitInfo*> own_units;
+    std::vector<UnitInfo*> other_units;
+    std::vector<UnitInfo*> own_covers;
+    std::vector<UnitInfo*> other_covers;
+    bool is_occupied = false;
+
+    if (grid_x < 0 || grid_x >= ResourceManager_MapSize.x || grid_y < 0 || grid_y >= ResourceManager_MapSize.y) {
+        return own_units;
+    }
+
+    const auto units = Hash_MapHash[Point(grid_x, grid_y)];
+
+    if (units) {
+        for (auto it = units->Begin(), it_end = units->End(); it != it_end; ++it) {
+            UnitInfo* unit = it->Get();
+
+            if (!Access_IsCellSelectionCandidate(*unit, team)) {
+                continue;
+            }
+
+            /* a construction tape stands for the builder of its building
+             */
+            if (unit->GetUnitType() == LRGTAPE || unit->GetUnitType() == SMLTAPE) {
+                unit = unit->GetParent();
+
+                if (!unit) {
+                    continue;
+                }
+            }
+
+            const bool is_cover = unit->flags & GROUND_COVER;
+            std::vector<UnitInfo*>& group = is_cover ? (unit->team == team ? own_covers : other_covers)
+                                                     : (unit->team == team ? own_units : other_units);
+
+            if (std::find(group.begin(), group.end(), unit) == group.end()) {
+                group.push_back(unit);
+            }
+
+            if (!is_cover && !((unit->flags & MOBILE_AIR_UNIT) && (unit->flags & HOVERING))) {
+                is_occupied = true;
+            }
         }
     }
 
-    return unit2;
+    std::vector<UnitInfo*> candidates(own_units);
+
+    candidates.insert(candidates.end(), other_units.begin(), other_units.end());
+
+    for (UnitInfo* cover : own_covers) {
+        if (!is_occupied || !Access_IsCarryingCover(*cover)) {
+            candidates.push_back(cover);
+        }
+    }
+
+    candidates.insert(candidates.end(), other_covers.begin(), other_covers.end());
+
+    return candidates;
+}
+
+/* The unit a click on a cell selects for the team: the one after the selected unit among the units of the cell, or the
+ * first of them when the selected unit is not one of them.
+ */
+UnitInfo* Access_GetCellSelection(UnitInfo* selected, int32_t grid_x, int32_t grid_y, uint16_t team) {
+    const std::vector<UnitInfo*> units = Access_GetCellSelectionUnits(grid_x, grid_y, team);
+    UnitInfo* result = nullptr;
+
+    if (!units.empty()) {
+        const auto position = std::find(units.begin(), units.end(), selected);
+
+        if (position == units.end() || position + 1 == units.end()) {
+            result = units.front();
+
+        } else {
+            result = *(position + 1);
+        }
+    }
+
+    return result;
+}
+
+/* The team's unit that a click on a cell lands on: the selected unit while the cell's clicks select it, so a click
+ * opens its menu before the next one moves on, otherwise the first of the team's units.
+ */
+UnitInfo* Access_GetCellTeamUnit(UnitInfo* selected, int32_t grid_x, int32_t grid_y, uint16_t team) {
+    UnitInfo* result = Access_GetTeamUnit(grid_x, grid_y, team, SELECTABLE);
+
+    if (selected && selected != result && selected->team == team) {
+        const std::vector<UnitInfo*> units = Access_GetCellSelectionUnits(grid_x, grid_y, team);
+
+        if (std::find(units.begin(), units.end(), selected) != units.end()) {
+            result = selected;
+        }
+    }
+
+    return result;
 }
 
 UnitInfo* Access_GetFirstMiningStation(uint16_t team) {
@@ -1966,24 +2194,27 @@ bool Access_IsUnitBusyAtLocation(UnitInfo* unit) {
 }
 
 bool Access_IsValidAttackTarget(UnitInfo* attacker, UnitInfo* target, Point point) {
-    uint32_t target_flags;
-    ResourceID target_type;
+    ResourceID target_type = target->GetUnitType();
+
+    if (target_type == LRGTAPE || target_type == SMLTAPE) {
+        target_type = target->GetParent()->GetUnitType();
+    }
+
+    return Access_IsValidAttackTarget(attacker->GetUnitType(), attacker->flags, target_type, target->flags, point);
+}
+
+// a landed aircraft fires at nothing and is a target for ground fire
+bool Access_IsValidAttackTarget(ResourceID attacker_type, uint32_t attacker_flags, ResourceID target_type,
+                                uint32_t target_flags, Point point) {
     bool result;
 
-    target_flags = target->flags;
-    target_type = target->GetUnitType();
-
-    if (!(attacker->flags & MOBILE_AIR_UNIT) || (attacker->flags & HOVERING)) {
+    if (!(attacker_flags & MOBILE_AIR_UNIT) || (attacker_flags & HOVERING)) {
         if ((target_flags & MOBILE_AIR_UNIT) && !(target_flags & HOVERING)) {
             target_flags &= ~MOBILE_AIR_UNIT;
             target_flags |= MOBILE_LAND_UNIT;
         }
 
-        if (target_type == LRGTAPE || target_type == SMLTAPE) {
-            target_type = target->GetParent()->GetUnitType();
-        }
-
-        result = Access_IsValidAttackTargetEx(attacker->GetUnitType(), target_type, target_flags, point);
+        result = Access_IsValidAttackTargetEx(attacker_type, target_type, target_flags, point);
 
     } else {
         result = false;

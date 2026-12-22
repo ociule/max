@@ -270,6 +270,7 @@ public:
     void SetBaseValues(UnitValues* unit_values);
     UnitValues* GetBaseValues() const;
     bool IsDetectedByTeam(uint16_t team) const;
+    bool IsBuildSiteVisibleToTeam(uint16_t team) const;
     Complex* GetComplex() const;
     int32_t GetLayingState() const;
     void SetLayingState(int32_t state);
@@ -308,6 +309,7 @@ public:
     void FollowUnit();
     void InitStealthStatus();
     void Draw(uint16_t team);
+    bool IsStealthy();
     void DrawStealth(uint16_t team);
     void StopMovement();
     void SpotByTeam(uint16_t team);
@@ -492,6 +494,13 @@ public:
     int16_t turret_image_index;
     Point shadow_offset;
     uint32_t ai_state_bits;
+    bool emergency_stop_queued;
 };
+
+/* How far a unit with these values reaches with its shots in a turn.
+ */
+int32_t UnitInfo_GetAttackRange(UnitValues* values);
+int32_t UnitInfo_GetNormalRateBuildCost(ResourceID unit_type, uint32_t flags, UnitValues* values);
+bool UnitInfo_IsStealthy(ResourceID unit_type, Point position);
 
 #endif /* UNITINFO_HPP */

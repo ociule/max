@@ -70,8 +70,10 @@ UnitValues* UnitsManager_GetCurrentUnitValues(CTInfo* team_info, ResourceID unit
 bool UnitsManager_IsMasterBuilderPlaceable(UnitInfo* unit, int32_t grid_x, int32_t grid_y);
 void UnitsManager_InitPopupMenus();
 int32_t UnitsManager_GetStealthChancePercentage(UnitInfo* unit1, UnitInfo* unit2, int32_t order);
+int32_t UnitsManager_GetStealthChancePercentage(UnitInfo* unit1, uint16_t team, ResourceID unit_type, int32_t order);
 bool UnitsManager_IsValidStealthTarget(UnitInfo* unit, UnitInfo* target, int32_t order);
 bool UnitsManager_IsEngaged(UnitInfo* unit);
+bool UnitsManager_IsLoweringUnit(UnitInfo* unit);
 void UnitsManager_EndAttack(UnitInfo* unit);
 SmartPointer<UnitInfo> UnitsManager_SpawnUnit(ResourceID unit_type, uint16_t team, int32_t grid_x, int32_t grid_y,
                                               UnitInfo* parent);
@@ -87,6 +89,7 @@ uint32_t UnitsManager_MoveUnitAndParent(UnitInfo* unit, int32_t grid_x, int32_t 
 void UnitsManager_SetInitialMining(UnitInfo* unit, int32_t grid_x, int32_t grid_y);
 void UnitsManager_StartBuild(UnitInfo* unit);
 bool UnitsManager_IsUnitUnderWater(UnitInfo* unit);
+bool UnitsManager_IsUnitUnderWater(ResourceID unit_type, Point position);
 void UnitsManager_UpdateConnectors(UnitInfo* unit);
 // Finish queued construction captures at a simulation boundary or before saving.
 void UnitsManager_ResolvePowerCaptures();
@@ -102,7 +105,14 @@ void UnitsManager_AddToDelayedReactionList(UnitInfo* unit);
 void UnitsManager_ScaleUnit(UnitInfo* unit, const UnitOrderStateType state);
 void UnitsManager_RemoveUnitFromUnitLists(UnitInfo* unit);
 int32_t UnitsManager_GetAttackDamage(UnitInfo* attacker, UnitInfo* target, int32_t attack_potential);
-bool UnitsManager_IsAccessible(uint16_t team, ResourceID unit_type, int32_t grid_x, int32_t grid_y);
+int32_t UnitsManager_GetAttackDamage(UnitInfo* attacker, ResourceID target_type, UnitValues* target_values,
+                                     int32_t attack_potential);
+bool UnitsManager_IsWithinAttackRange(UnitInfo* unit, UnitInfo* target);
+int32_t UnitsManager_GetReactionDamage(UnitInfo* reactor, UnitInfo* target);
+bool UnitsManager_IsAccessible(uint16_t team, ResourceID unit_type, int32_t grid_x, int32_t grid_y, uint32_t flags);
+bool UnitsManager_IsAircraftReadyToLeave(const UnitInfo* unit);
+bool UnitsManager_IsBuildSiteAccessible(UnitInfo* builder, ResourceID unit_type, int32_t grid_x, int32_t grid_y,
+                                        uint32_t flags);
 bool UnitsManager_IssueBuildOrder(UnitInfo* unit, int16_t* grid_x, int16_t* grid_y, ResourceID unit_type);
 bool UnitsManager_LoadUnit(UnitInfo* unit);
 

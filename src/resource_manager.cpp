@@ -23,6 +23,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <format>
 #include <fstream>
 #include <memory>
@@ -50,6 +51,7 @@
 #include "order_log.hpp"
 #include "paths_manager.hpp"
 #include "randomizer.hpp"
+#include "rpk/rpk_encoding.hpp"
 #include "screendump.h"
 #include "scripter.hpp"
 #include "settings.hpp"
@@ -153,10 +155,6 @@ double ResourceManager_MinimapWindowScale;
 uint8_t* ResourceManager_MainmapBgImage;
 int32_t ResourceManager_MainmapZoomLimit;
 
-const uint8_t ResourceManager_GenericTable[32] = {0x6c, 0x57, 0x36, 0xe6, 0x81, 0xe0, 0x72, 0x8a, 0xd3, 0xd9, 0xff,
-                                                  0x54, 0x48, 0x3a, 0xcd, 0x75, 0xd5, 0x0d, 0xe9, 0xe7, 0x7a, 0x57,
-                                                  0xae, 0xeb, 0x61, 0x16, 0xb0, 0x35, 0x55, 0x62, 0xed, 0xd1};
-
 std::filesystem::path ResourceManager_FilePathGameData;
 std::filesystem::path ResourceManager_FilePathGameBase;
 std::filesystem::path ResourceManager_FilePathGamePref;
@@ -251,50 +249,69 @@ bool ResourceManager_GetBasePath(std::filesystem::path& path) {
             local_path = std::filesystem::current_path(ec).lexically_normal();
         }
 
-    } else if (!std::strcmp(platform, "Linux") || !std::strcmp(platform, "macOS")) {
-        const auto xdg_data_dirs = SDL_getenv("XDG_DATA_DIRS");
+    } else if (!std::strcmp(platform, "Linux")) {
+        const auto base_path = SDL_GetBasePath();
 
-        if (xdg_data_dirs) {
-            std::istringstream data(xdg_data_dirs);
-            for (std::string xdg_data_dir; std::getline(data, xdg_data_dir, ':');) {
-                local_path = (std::filesystem::path(xdg_data_dir) / "max-port/").lexically_normal();
-
-                if (std::filesystem::exists(local_path, ec) && !ec) {
-                    break;
-                }
-            }
+        /* self-contained packages such as the SteamOS one keep the game files next to the executable */
+        if (base_path) {
+            local_path = std::filesystem::path(base_path).lexically_normal();
         }
 
-        if (!std::filesystem::exists(local_path, ec) || ec) {
-            local_path = std::filesystem::path("/usr/share/max-port/").lexically_normal();
+        if (!std::filesystem::exists(local_path / "PATCHES.RES", ec) || ec) {
+            const auto xdg_data_dirs = SDL_getenv("XDG_DATA_DIRS");
+
+            local_path.clear();
+
+            if (xdg_data_dirs) {
+                std::istringstream data(xdg_data_dirs);
+                for (std::string xdg_data_dir; std::getline(data, xdg_data_dir, ':');) {
+                    local_path = (std::filesystem::path(xdg_data_dir) / "max-port/").lexically_normal();
+
+                    if (std::filesystem::exists(local_path, ec) && !ec) {
+                        break;
+                    }
+                }
+            }
 
             if (!std::filesystem::exists(local_path, ec) || ec) {
-                local_path = std::filesystem::path("/usr/local/share/max-port/").lexically_normal();
+                local_path = std::filesystem::path("/usr/share/max-port/").lexically_normal();
 
                 if (!std::filesystem::exists(local_path, ec) || ec) {
-                    const auto xdg_data_home = SDL_getenv("XDG_DATA_HOME");
+                    local_path = std::filesystem::path("/usr/local/share/max-port/").lexically_normal();
 
-                    if (xdg_data_home) {
-                        local_path = (std::filesystem::path(xdg_data_home) / "max-port/").lexically_normal();
-                    }
+                    if (!std::filesystem::exists(local_path, ec) || ec) {
+                        const auto xdg_data_home = SDL_getenv("XDG_DATA_HOME");
+
+                        if (xdg_data_home) {
+                            local_path = (std::filesystem::path(xdg_data_home) / "max-port/").lexically_normal();
+                        }
 
 #if SDL_VERSION_ATLEAST(2, 0, 1)
-                    if (!std::filesystem::exists(local_path, ec) || ec) {
-                        // SDL_GetPrefPath may fail if SDL is not initialized yet
-                        auto pref_path = SDL_GetPrefPath("", "max-port");
+                        if (!std::filesystem::exists(local_path, ec) || ec) {
+                            // SDL_GetPrefPath may fail if SDL is not initialized yet
+                            auto pref_path = SDL_GetPrefPath("", "max-port");
 
-                        if (pref_path) {
-                            local_path = std::filesystem::path(pref_path).lexically_normal();
-                            SDL_free(pref_path);
+                            if (pref_path) {
+                                local_path = std::filesystem::path(pref_path).lexically_normal();
+                                SDL_free(pref_path);
+                            }
                         }
-                    }
 #endif /* SDL_VERSION_ATLEAST(2, 0, 1) */
+                    }
                 }
+            }
+
+            if (!std::filesystem::exists(local_path, ec) || ec) {
+                local_path = std::filesystem::current_path(ec).lexically_normal();
             }
         }
 
-        if (!std::filesystem::exists(local_path, ec) || ec) {
-            local_path = std::filesystem::current_path(ec).lexically_normal();
+    } else if (!std::strcmp(platform, "macOS")) {
+        /* the Resources folder of the app bundle, or the folder of an executable outside of a bundle */
+        const auto base_path = SDL_GetBasePath();
+
+        if (base_path) {
+            local_path = std::filesystem::path(base_path).lexically_normal();
         }
     }
 
@@ -345,7 +362,8 @@ bool ResourceManager_GetPrefPath(std::filesystem::path& path) {
             }
         }
 
-    } else if (!std::strcmp(platform, "Linux") || !std::strcmp(platform, "macOS")) {
+    } else if (!std::strcmp(platform, "Linux") ||
+               (!std::strcmp(platform, "macOS") && SDL_getenv("XDG_DATA_HOME"))) {
         const auto xdg_data_home = SDL_getenv("XDG_DATA_HOME");
 
         if (xdg_data_home) {
@@ -363,6 +381,15 @@ bool ResourceManager_GetPrefPath(std::filesystem::path& path) {
             }
         }
 #endif /* SDL_VERSION_ATLEAST(2, 0, 1) */
+
+    } else if (!std::strcmp(platform, "macOS")) {
+        /* ~/Library/Application Support/M.A.X. Port */
+        auto pref_path = SDL_GetPrefPath("", "M.A.X. Port");
+
+        if (pref_path) {
+            local_path = std::filesystem::path(pref_path).lexically_normal();
+            SDL_free(pref_path);
+        }
     }
 
     if (std::filesystem::exists(local_path, ec) && !ec) {
@@ -468,6 +495,9 @@ void ResourceManager_InitResources() {
 }
 
 void ResourceManager_InitSDL() {
+    /* closing the window exits with the logos, so it must not also send SDL_EVENT_QUIT */
+    SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
+
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, _(cf05), _(438a), nullptr);
         SDL_Log("%s", _(438a));
@@ -683,6 +713,21 @@ uint8_t* ResourceManager_ReadResource(ResourceID id) {
     return resource_buffer;
 }
 
+std::string ResourceManager_ReadEncodedResource(const ResourceID id) {
+    const uint32_t size = ResourceManager_GetResourceSize(id);
+    uint8_t* const data = ResourceManager_ReadResource(id);
+    std::string text;
+
+    if (data) {
+        Rpk::Decode(data, size);
+        text.assign(reinterpret_cast<const char*>(data), size);
+
+        delete[] data;
+    }
+
+    return text;
+}
+
 uint8_t* ResourceManager_LoadResource(ResourceID id) {
     uint8_t* resource_buffer;
 
@@ -769,10 +814,10 @@ ResourceID ResourceManager_GetResourceID(std::string id) {
         ResourceManager_ResourceIDLUT = std::make_unique<std::unordered_map<std::string, ResourceID>>();
 
         for (size_t i = 0; i < RESOURCE_E; ++i) {
-            const std::string key = ResourceManager_ResourceIdList[i];
-            const ResourceID value = static_cast<ResourceID>(i);
-
-            (*ResourceManager_ResourceIDLUT)[key] = value;
+            /* Numbers of dropped resources have no name. */
+            if (ResourceManager_ResourceIdList[i]) {
+                (*ResourceManager_ResourceIDLUT)[ResourceManager_ResourceIdList[i]] = static_cast<ResourceID>(i);
+            }
         }
     }
 
@@ -861,17 +906,9 @@ FILE* ResourceManager_OpenFileResource(const ResourceID id, const ResourceType t
 }
 
 ResourceID ResourceManager_GetResourceID(int32_t index) {
-    char buffer[9];
+    const char* const tag = ResourceManager_ResItemTable[index].tag;
 
-    memset(buffer, 0, sizeof(buffer));
-    SDL_memcpy(buffer, ResourceManager_ResItemTable[index].tag, sizeof(ResourceManager_ResItemTable[index].tag));
-    for (int32_t i = 0; i < RESOURCE_E; ++i) {
-        if (!strncmp(buffer, ResourceManager_ResourceIdList[i], sizeof(buffer))) {
-            return static_cast<ResourceID>(i);
-        }
-    }
-
-    return INVALID_ID;
+    return ResourceManager_GetResourceID(std::string(tag, std::find(tag, tag + sizeof(res_index::tag), '\0')));
 }
 
 void ResourceManager_Realloc(ResourceID id, uint8_t* buffer, int32_t data_size) {
@@ -1303,21 +1340,27 @@ void ResourceManager_InitClanUnitValues(uint16_t team) {
     }
 }
 
+static bool ResourceManager_IsStealthSeaDetector(const UnitInfo* unit) {
+    return Access_IsStealthSeaDetector(unit->GetUnitType());
+}
+
+static bool ResourceManager_IsStealthLandDetector(const UnitInfo* unit) {
+    return Access_IsStealthLandDetector(unit->GetUnitType());
+}
+
 void ResourceManager_InitHeatMaps(uint16_t team) {
     if (UnitsManager_TeamInfo[team].team_type) {
         HeatMapCallouts callouts;
-        auto sea_qualifier = [](const UnitInfo* unit) { return unit->GetUnitType() == CORVETTE; };
-        auto land_qualifier = [](const UnitInfo* unit) {
-            return unit->GetUnitType() == COMMANDO || unit->GetUnitType() == INFANTRY;
-        };
 
         callouts.on_cell_revealed = Access_OnCellRevealed;
         callouts.on_cell_hidden = Access_OnCellHidden;
         callouts.on_sea_revealed = Access_OnSeaStealthRevealed;
         callouts.on_land_revealed = Access_OnLandStealthRevealed;
 
-        UnitsManager_TeamInfo[team].heat_map = std::make_unique<HeatMap>(
-            ResourceManager_MapSize.x, ResourceManager_MapSize.y, team, sea_qualifier, land_qualifier, callouts);
+        UnitsManager_TeamInfo[team].heat_map =
+            std::make_unique<HeatMap>(ResourceManager_MapSize.x, ResourceManager_MapSize.y, team,
+                                      ResourceManager_IsStealthSeaDetector, ResourceManager_IsStealthLandDetector,
+                                      callouts);
 
     } else {
         UnitsManager_TeamInfo[team].heat_map.reset();

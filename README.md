@@ -2,7 +2,6 @@
 
 ![Build Workflow](https://github.com/klei1984/max/workflows/Build%20Workflow/badge.svg)
 [![Discord](https://img.shields.io/discord/1085572457466974248?label=discord&logo=discord&logoColor=ffffff)](https://discord.gg/TCn8DpeBaY)
-[![YouTube Channel Views](https://img.shields.io/youtube/channel/views/UCDnKVYEpcgZZz8okGIC4vkA)](https://www.youtube.com/channel/UCDnKVYEpcgZZz8okGIC4vkA)
 ![Downloads](https://img.shields.io/github/downloads/klei1984/max/total)
 
 ![max](https://user-images.githubusercontent.com/53688147/218547807-5738f04f-e64f-4d59-9790-b3e248faed9b.jpg)
@@ -44,5 +43,5 @@ The `prod` branch of this fork is upstream M.A.X. Port plus the changes below. E
 
 - `missile_load_fix`: a game saved while a missile was in flight no longer hangs after loading.
 - `stale_map_cells`: squares blocked by units that are not there are freed when a save is loaded.
-- `save_v71_compat`: saves of earlier V71 builds load again. New saves are V72.
+- `save_v71_compat`: saves of earlier V71 and V72 builds load. New saves are V73.
 - `macos_native`: runs natively on macOS.

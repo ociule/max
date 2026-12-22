@@ -67,7 +67,7 @@ jobs:
             test -f /usr/share/doc/kitware-archive-keyring/copyright ||
             sudo rm /usr/share/keyrings/kitware-archive-keyring.gpg
             sudo apt-get install kitware-archive-keyring
-            sudo apt install -y git file build-essential cmake=$CMAKE_APT_VERSION ninja-build ccache wget gettext p7zip-full libasound2-dev libpulse-dev libx11-dev libxext-dev libxcursor-dev libxrandr-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdbus-1-dev libgl-dev libegl-dev libudev-dev
+            sudo apt install -y git file build-essential cmake=$CMAKE_APT_VERSION ninja-build ccache fontforge-nox wget gettext p7zip-full libasound2-dev libpulse-dev libx11-dev libxext-dev libxcursor-dev libxrandr-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdbus-1-dev libgl-dev libegl-dev libudev-dev
 
       -  name: Checkout
          uses: actions/checkout@v7
@@ -166,7 +166,7 @@ jobs:
             test -f /usr/share/doc/kitware-archive-keyring/copyright ||
             sudo rm /usr/share/keyrings/kitware-archive-keyring.gpg
             sudo apt-get install kitware-archive-keyring
-            sudo apt-get install -y git file build-essential cmake=$CMAKE_APT_VERSION debmake dh-make gcc-multilib g++-multilib ninja-build:i386 ccache wget gettext p7zip-full libasound2-dev:i386 libpulse-dev:i386 libx11-dev:i386 libxext-dev:i386 libxcursor-dev:i386 libxrandr-dev:i386 libxfixes-dev:i386 libxi-dev:i386 libxss-dev:i386 libxtst-dev:i386 libxkbcommon-dev:i386 libwayland-dev:i386 wayland-protocols libdecor-0-dev:i386 libdbus-1-dev:i386 libgl-dev:i386 libegl-dev:i386 libudev-dev:i386
+            sudo apt-get install -y git file build-essential cmake=$CMAKE_APT_VERSION debmake dh-make gcc-multilib g++-multilib ninja-build:i386 ccache fontforge-nox wget gettext p7zip-full libasound2-dev:i386 libpulse-dev:i386 libx11-dev:i386 libxext-dev:i386 libxcursor-dev:i386 libxrandr-dev:i386 libxfixes-dev:i386 libxi-dev:i386 libxss-dev:i386 libxtst-dev:i386 libxkbcommon-dev:i386 libwayland-dev:i386 wayland-protocols libdecor-0-dev:i386 libdbus-1-dev:i386 libgl-dev:i386 libegl-dev:i386 libudev-dev:i386
 
       -  name: Checkout
          uses: actions/checkout@v7
@@ -263,7 +263,7 @@ jobs:
             test -f /usr/share/doc/kitware-archive-keyring/copyright ||
             sudo rm /usr/share/keyrings/kitware-archive-keyring.gpg
             sudo apt-get install kitware-archive-keyring
-            sudo apt-get install -y git file build-essential binutils-mingw-w64-x86-64 g++-mingw-w64-x86-64 gcc-mingw-w64-x86-64 ninja-build cmake=$CMAKE_APT_VERSION ccache nsis gettext p7zip-full
+            sudo apt-get install -y git file build-essential binutils-mingw-w64-x86-64 g++-mingw-w64-x86-64 gcc-mingw-w64-x86-64 ninja-build cmake=$CMAKE_APT_VERSION ccache fontforge-nox nsis gettext p7zip-full
 
       -  name: Checkout
          uses: actions/checkout@v7
@@ -362,7 +362,7 @@ jobs:
             test -f /usr/share/doc/kitware-archive-keyring/copyright ||
             sudo rm /usr/share/keyrings/kitware-archive-keyring.gpg
             sudo apt-get install kitware-archive-keyring
-            sudo apt-get install -y git file build-essential binutils-mingw-w64-i686 g++-mingw-w64-i686 gcc-mingw-w64-i686 ninja-build:i386 cmake=$CMAKE_APT_VERSION ccache nsis gettext p7zip-full
+            sudo apt-get install -y git file build-essential binutils-mingw-w64-i686 g++-mingw-w64-i686 gcc-mingw-w64-i686 ninja-build:i386 cmake=$CMAKE_APT_VERSION ccache fontforge-nox nsis gettext p7zip-full
 
       -  name: Checkout
          uses: actions/checkout@v7
@@ -451,7 +451,7 @@ jobs:
 
       -  name: Setup Dependencies
          run: |
-            pacman -S --noconfirm git mingw-w64-ucrt-x86_64-toolchain p7zip mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-nsis mingw-w64-ucrt-x86_64-gettext mingw-w64-ucrt-x86_64-ccache make
+            pacman -S --noconfirm git mingw-w64-ucrt-x86_64-toolchain p7zip mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-nsis mingw-w64-ucrt-x86_64-gettext mingw-w64-ucrt-x86_64-ccache mingw-w64-ucrt-x86_64-fontforge make
 
       -  name: Checkout
          uses: actions/checkout@v7
@@ -516,99 +516,6 @@ jobs:
             path: build/ucrt64-${{steps.build_configuration.outputs.preset}}/Artifacts
             retention-days: 3
 
-   Windows-x86:
-      name: Windows x86
-      runs-on: windows-2022
-
-      defaults:
-         run:
-            shell: msys2 {0}
-
-      steps:
-      -  name: Install MSYS2
-         id: msys2
-         uses: msys2/setup-msys2@v2
-         with:
-            msystem: MINGW32
-            update: false
-            release: true
-            cache: true
-
-      -  name: Set build configuration
-         id: build_configuration
-         run: |
-            BUILD_TYPE=${{github.event.inputs.build_type}}
-            BUILD_TYPE=${BUILD_TYPE:-"Debug"}
-            echo "build_type=${BUILD_TYPE}" >> $GITHUB_OUTPUT
-            echo "preset=$(echo "${BUILD_TYPE}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
-
-      -  name: Setup Dependencies
-         run: |
-            pacman -S --noconfirm git mingw-w64-i686-toolchain p7zip mingw-w64-i686-cmake mingw-w64-i686-ninja mingw-w64-i686-gettext mingw-w64-i686-ccache make
-
-      -  name: Checkout
-         uses: actions/checkout@v7
-         with:
-            fetch-depth: 0
-
-      -  name: Cache dependencies
-         uses: actions/cache@v6
-         with:
-            path: dependencies
-            key: ${{ runner.os }}-dependencies-${{ hashFiles('dependencies/dependencies.md5') }}
-            restore-keys: |
-               ${{ runner.os }}-dependencies-
-
-      -  name: Cache ccache
-         uses: actions/cache@v6
-         with:
-            path: ${{ runner.temp }}/.ccache
-            key: ${{ runner.os }}-ccache-${{ github.job }}-${{ github.sha }}
-            restore-keys: |
-               ${{ runner.os }}-ccache-${{ github.job }}-
-
-      -  name: Download dependencies
-         continue-on-error: true
-         run: |
-            mkdir -p dependencies
-            bash cmake/scripts/linux/get-dependencies cmake/versions.cmake
-
-      -  name: Build
-         env:
-            MSYS2_ROOT: ${{steps.msys2.outputs.msys2-location}}
-            CMAKE_C_COMPILER_LAUNCHER: ccache
-            CMAKE_CXX_COMPILER_LAUNCHER: ccache
-         run: |-
-            export CCACHE_DIR="$(cygpath -m '${{ runner.temp }}')/.ccache"
-            echo "ccache dir: $CCACHE_DIR"
-            ccache --show-config 2>/dev/null | grep -i cache_dir || true
-            ccache -z
-            cmake --preset msys2-mingw32-${{steps.build_configuration.outputs.preset}}
-            cmake --build --preset msys2-mingw32-${{steps.build_configuration.outputs.preset}}
-            ccache -s
-
-      -  name: Test
-         run: |
-            ctest --preset msys2-mingw32-${{steps.build_configuration.outputs.preset}}
-
-      -  name: Package
-         run: |
-            cd build/mingw32-${{steps.build_configuration.outputs.preset}}
-            cpack --config CPackConfig.cmake
-            cpack --config CPackSourceConfig.cmake
-            mkdir -p Artifacts/Windows-x86
-            cp *-win32.exe Artifacts/Windows-x86/
-            cp *-win32.7z Artifacts/Windows-x86/
-            cp *-Source.7z Artifacts/Windows-x86/
-            cp *-win32-symbols.7z Artifacts/Windows-x86/
-
-      -  name: Upload Artifacts
-         uses: actions/upload-artifact@v7
-         with:
-            name: ${{github.job}}
-            path: build/mingw32-${{steps.build_configuration.outputs.preset}}/Artifacts
-            retention-days: 3
-
    Linux-deb-x64:
       name: Linux Debian x64
       runs-on: ubuntu-latest
@@ -647,7 +554,7 @@ jobs:
             test -f /usr/share/doc/kitware-archive-keyring/copyright ||
             sudo rm /usr/share/keyrings/kitware-archive-keyring.gpg
             sudo apt-get install kitware-archive-keyring
-            sudo apt install -y file build-essential cmake=$CMAKE_APT_VERSION ninja-build wget gettext p7zip-full libasound2-dev libpulse-dev libx11-dev libxext-dev libxcursor-dev libxrandr-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdbus-1-dev libgl-dev libegl-dev libudev-dev
+            sudo apt install -y file build-essential cmake=$CMAKE_APT_VERSION ninja-build fontforge-nox wget gettext p7zip-full libasound2-dev libpulse-dev libx11-dev libxext-dev libxcursor-dev libxrandr-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdbus-1-dev libgl-dev libegl-dev libudev-dev
 
       -  name: Download source package
          uses: actions/download-artifact@v8
@@ -748,7 +655,7 @@ jobs:
             url="https://github.com/klei1984/${GH_REPO}"
             license=("MIT")
             depends=("glibc" "gcc-libs")
-            makedepends=("git" "cmake" "gcc" "ninja" "wget" "gettext" "p7zip" "libx11" "libxext" "libxcursor" "libxrandr" "libxfixes" "libxi" "libxss" "libxtst" "libxkbcommon" "wayland" "wayland-protocols" "libdecor" "alsa-lib" "libpulse" "dbus" "libglvnd")
+            makedepends=("git" "cmake" "gcc" "ninja" "fontforge" "wget" "gettext" "p7zip" "libx11" "libxext" "libxcursor" "libxrandr" "libxfixes" "libxi" "libxss" "libxtst" "libxkbcommon" "wayland" "wayland-protocols" "libdecor" "alsa-lib" "libpulse" "dbus" "libglvnd")
             source=("\$pkgname::git+file://$GITHUB_WORKSPACE#commit=$GITHUB_SHA")
             provides=("\$pkgname")
             conflicts=("\$pkgname")
@@ -917,6 +824,447 @@ jobs:
             path: ${{steps.build_configuration.outputs.build_type}}/Artifacts
             retention-days: 3
 
+   # The SteamOS package is a self-contained folder for a Steam depot that runs in the Steam Linux Runtime 4.0
+   # (steamrt4). It is built in the runtime's SDK and bundles the shared libraries the project builds.
+   Linux-steamos-x64:
+      name: Linux SteamOS x64
+      runs-on: ubuntu-latest
+      container:
+         image: registry.gitlab.steamos.cloud/steamrt/steamrt4/sdk:latest
+         options: --user root
+      needs: Linux-x64
+
+      env:
+         FONTFORGE_TAG: '20251009'
+         FONTFORGE_COMMIT: c41bdb922285f35defd1e1385adfd13bde1ab32a
+
+      steps:
+      -  name: Set build configuration
+         id: build_configuration
+         run: |
+            BUILD_TYPE=${{github.event.inputs.build_type}}
+            BUILD_TYPE=${BUILD_TYPE:-"Debug"}
+            echo "build_type=${BUILD_TYPE}" >> $GITHUB_OUTPUT
+            echo "preset=$(echo "${BUILD_TYPE}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
+
+      # The SDK has no FontForge, so the version of the Flatpak build is built from source once and cached.
+      -  name: Cache FontForge
+         id: cache_fontforge
+         uses: actions/cache@v6
+         with:
+            path: /opt/fontforge
+            key: ${{ runner.os }}-steamrt4-fontforge-${{ env.FONTFORGE_COMMIT }}
+
+      -  name: Build FontForge
+         if: steps.cache_fontforge.outputs.cache-hit != 'true'
+         run: |
+            git clone --quiet --depth 1 --branch "${FONTFORGE_TAG}" https://github.com/fontforge/fontforge.git /tmp/fontforge
+
+            if [ "$(git -C /tmp/fontforge rev-parse HEAD)" != "${FONTFORGE_COMMIT}" ]; then
+               echo "::error::FontForge tag ${FONTFORGE_TAG} is not commit ${FONTFORGE_COMMIT}."
+               exit 1
+            fi
+
+            cmake -G Ninja -S /tmp/fontforge -B /tmp/fontforge/build \
+               -DCMAKE_BUILD_TYPE=Release \
+               -DCMAKE_INSTALL_PREFIX=/opt/fontforge \
+               -DBUILD_SHARED_LIBS=OFF \
+               -DENABLE_GUI=OFF \
+               -DENABLE_PYTHON_SCRIPTING=OFF \
+               -DENABLE_PYTHON_EXTENSION=OFF \
+               -DENABLE_LIBSPIRO=OFF \
+               -DENABLE_DOCS=OFF \
+               -DBUILD_TESTING=OFF
+            cmake --build /tmp/fontforge/build --parallel 4
+            cmake --install /tmp/fontforge/build
+
+      -  name: Add FontForge to the path
+         run: |
+            /opt/fontforge/bin/fontforge --version
+            echo "/opt/fontforge/bin" >> $GITHUB_PATH
+
+      -  name: Download source package
+         uses: actions/download-artifact@v8
+         with:
+            name: Linux-x64
+            path: Sources/
+
+      -  name: Cache ccache
+         uses: actions/cache@v6
+         with:
+            path: ~/.cache/ccache
+            key: ${{ runner.os }}-ccache-${{ github.job }}-${{ github.sha }}
+            restore-keys: |
+               ${{ runner.os }}-ccache-${{ github.job }}-
+
+      -  name: Build
+         env:
+            CMAKE_C_COMPILER_LAUNCHER: ccache
+            CMAKE_CXX_COMPILER_LAUNCHER: ccache
+         run: |
+            mkdir -p max-port
+            tar zxf Sources/Linux-x64/max-port-*-Source.tar.gz --directory=max-port --strip-components=1
+            cd max-port
+            mkdir -p dependencies
+            sh cmake/scripts/linux/get-dependencies cmake/versions.cmake
+            ccache -z
+            cmake --preset steamos-x64-${{steps.build_configuration.outputs.preset}}
+            cmake --build --preset steamos-x64-${{steps.build_configuration.outputs.preset}}
+            ccache -s
+
+      -  name: Test
+         run: |
+            cd max-port
+            ctest --preset steamos-x64-${{steps.build_configuration.outputs.preset}}
+
+      -  name: Package SteamOS
+         run: |
+            cd max-port/build/steamos-x64-${{steps.build_configuration.outputs.preset}}
+            cpack
+            mkdir -p "${GITHUB_WORKSPACE}/Artifacts/SteamOS-x64"
+            cp max-port-*-SteamOS-x86_64.tar.gz max-port-*-SteamOS-x86_64-symbols.tar.gz "${GITHUB_WORKSPACE}/Artifacts/SteamOS-x64/"
+
+      -  name: Verify package layout
+         run: |
+            PACKAGE=$(ls Artifacts/SteamOS-x64/max-port-*-SteamOS-x86_64.tar.gz | head -1)
+            mkdir -p verify
+            tar zxf "${PACKAGE}" --directory=verify --strip-components=1
+            ls -lR verify
+
+            for FILE in max-port PATCHES.RES LICENSE help.json language.json maxint.json; do
+               if [ ! -f "verify/${FILE}" ]; then
+                  echo "::error::The package has no ${FILE} at its top level."
+                  exit 1
+               fi
+            done
+
+            if ! ls verify/lib/libSDL3.so* > /dev/null 2>&1; then
+               echo "::error::The package does not bundle SDL3."
+               exit 1
+            fi
+
+            readelf -d verify/max-port | grep -E 'RPATH|RUNPATH'
+
+            if ! readelf -d verify/max-port | grep -E 'RPATH|RUNPATH' | grep -qF '[$ORIGIN/lib]'; then
+               echo "::error::The executable does not carry the \$ORIGIN/lib RUNPATH."
+               exit 1
+            fi
+
+            echo "Runtime floor of the package:"
+            readelf -V verify/max-port verify/lib/*.so* 2>/dev/null \
+               | grep -oE '(GLIBCXX|CXXABI|GLIBC)_[0-9.]+' | sort -uV \
+               | awk -F_ '{floor[$1]=$0} END {for (family in floor) print "  " floor[family]}'
+
+      -  name: Upload Artifacts
+         uses: actions/upload-artifact@v7
+         with:
+            name: Linux-steamos-x64
+            path: Artifacts
+            retention-days: 3
+
+   # Runs the package's dynamic linking against the runtime's own Platform image, the file system the game sees in the
+   # Steam Linux Runtime 4.0 container.
+   Linux-steamos-x64-check:
+      name: Linux SteamOS x64 Runtime Check
+      runs-on: ubuntu-latest
+      container:
+         image: registry.gitlab.steamos.cloud/steamrt/steamrt4/platform:latest
+         options: --user root
+      needs: Linux-steamos-x64
+
+      steps:
+      -  name: Download package
+         uses: actions/download-artifact@v8
+         with:
+            name: Linux-steamos-x64
+            path: Artifacts/
+
+      -  name: Verify runtime dependencies
+         run: |
+            PACKAGE=$(ls Artifacts/SteamOS-x64/max-port-*-SteamOS-x86_64.tar.gz | head -1)
+            mkdir -p max-port
+            tar zxf "${PACKAGE}" --directory=max-port --strip-components=1
+
+            ldd -r max-port/max-port
+
+            if ldd -r max-port/max-port 2>&1 | grep -E "not found|undefined symbol"; then
+               echo "::error::The SteamOS package is missing a runtime dependency of the executable."
+               exit 1
+            fi
+
+            if ! ldd max-port/max-port | grep -qE '=> .*/max-port/lib/libSDL3\.so'; then
+               echo "::error::SDL3 does not resolve to the copy the package bundles."
+               exit 1
+            fi
+
+            for LIBRARY in max-port/lib/*.so*; do
+               if ldd "${LIBRARY}" 2>&1 | grep -E "not found"; then
+                  echo "::error::${LIBRARY} is missing a runtime dependency."
+                  exit 1
+               fi
+            done
+
+   # Universal (arm64 and x86_64) app bundle for macOS 13.3 and later. The clang and the SDK of Xcode build it on an
+   # Apple silicon runner. CMake, Ninja and FontForge are the release builds of those projects, pinned by checksum.
+   macOS-universal:
+      name: macOS Universal
+      runs-on: macos-15
+      needs: Linux-x64
+      timeout-minutes: 45
+
+      env:
+         CMAKE_VERSION: 4.4.0
+         CMAKE_SHA256: 09d6382059aa1b986b25fd1809459f5eb3da6a1ab342d44d6084265f38541397
+         NINJA_VERSION: 1.13.2
+         NINJA_SHA256: c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b
+         FONTFORGE_TAG: '20251009'
+         FONTFORGE_DMG: FontForge-2025-10-09-MacOS.app.dmg
+         FONTFORGE_SHA256: ba9f883389188d822a36cd447e9a9940a2bf4c4254f49f9fa3aa622a69b73110
+
+      steps:
+      -  name: Set build configuration
+         id: build_configuration
+         run: |
+            BUILD_TYPE=${{github.event.inputs.build_type}}
+            BUILD_TYPE=${BUILD_TYPE:-"Debug"}
+            echo "build_type=${BUILD_TYPE}" >> $GITHUB_OUTPUT
+            echo "preset=$(echo "${BUILD_TYPE}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
+
+      -  name: Show the Xcode toolchain
+         run: |
+            xcode-select --print-path
+            xcodebuild -version
+            /usr/bin/clang++ --version
+            echo "SDK $(xcrun --show-sdk-version) at $(xcrun --show-sdk-path)"
+
+      # The FontForge app is built for x86_64 only.
+      -  name: Install Rosetta
+         run: |
+            if ! /usr/bin/arch -x86_64 /usr/bin/true 2> /dev/null; then
+               sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+            fi
+
+            /usr/bin/arch -x86_64 /usr/bin/uname -m
+
+      -  name: Cache build tools
+         id: cache_tools
+         uses: actions/cache@v6
+         with:
+            path: ~/max-tools
+            key: ${{ runner.os }}-tools-cmake-${{ env.CMAKE_VERSION }}-ninja-${{ env.NINJA_VERSION }}-fontforge-${{ env.FONTFORGE_TAG }}
+
+      -  name: Download build tools
+         if: steps.cache_tools.outputs.cache-hit != 'true'
+         run: |
+            set -euo pipefail
+            mkdir -p ~/max-downloads ~/max-tools/cmake ~/max-tools/bin
+            cd ~/max-downloads
+
+            curl --fail --location --silent --show-error --output cmake.tar.gz \
+               "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-macos-universal.tar.gz"
+            curl --fail --location --silent --show-error --output ninja.zip \
+               "https://github.com/ninja-build/ninja/releases/download/v${NINJA_VERSION}/ninja-mac.zip"
+            curl --fail --location --silent --show-error --output fontforge.dmg \
+               "https://github.com/fontforge/fontforge/releases/download/${FONTFORGE_TAG}/${FONTFORGE_DMG}"
+
+            echo "${CMAKE_SHA256}  cmake.tar.gz" | shasum -a 256 --check
+            echo "${NINJA_SHA256}  ninja.zip" | shasum -a 256 --check
+            echo "${FONTFORGE_SHA256}  fontforge.dmg" | shasum -a 256 --check
+
+            tar xzf cmake.tar.gz --directory ~/max-tools/cmake --strip-components 1
+            unzip -q ninja.zip -d ~/max-tools/bin
+
+            hdiutil attach -nobrowse -readonly -mountpoint /tmp/fontforge-dmg fontforge.dmg
+            ditto /tmp/fontforge-dmg/FontForge.app ~/max-tools/FontForge.app
+            hdiutil detach /tmp/fontforge-dmg
+
+      -  name: Add build tools to the path
+         run: |
+            echo "${HOME}/max-tools/cmake/CMake.app/Contents/bin" >> $GITHUB_PATH
+            echo "${HOME}/max-tools/bin" >> $GITHUB_PATH
+            echo "${HOME}/max-tools/FontForge.app/Contents/Resources/opt/local/bin" >> $GITHUB_PATH
+
+      -  name: Show build tools
+         run: |
+            cmake --version
+            ninja --version
+            fontforge --version
+            echo "ctest: $(lipo -archs "$(command -v ctest)")"
+
+      -  name: Download source package
+         uses: actions/download-artifact@v8
+         with:
+            name: Linux-x64
+            path: Sources/
+
+      -  name: Build
+         run: |
+            mkdir -p max-port
+            tar zxf Sources/Linux-x64/max-port-*-Source.tar.gz --directory=max-port --strip-components=1
+            cd max-port
+            cmake --preset macos-universal-${{steps.build_configuration.outputs.preset}}
+            cmake --build --preset macos-universal-${{steps.build_configuration.outputs.preset}}
+
+      # A universal process that Rosetta runs starts the x86_64 slice of its universal children, so the second pass
+      # tests the x86_64 slices.
+      -  name: Test
+         run: |
+            cd max-port
+            ctest --preset macos-universal-${{steps.build_configuration.outputs.preset}}
+            /usr/bin/arch -x86_64 /bin/bash -c 'echo "translated shell $(uname -m), its child $(/bin/bash -c "uname -m")"'
+            /usr/bin/arch -x86_64 "$(command -v ctest)" --preset macos-universal-${{steps.build_configuration.outputs.preset}}
+
+      -  name: Package macOS
+         run: |
+            cd max-port/build/macos-universal-${{steps.build_configuration.outputs.preset}}
+            cpack
+            mkdir -p "${GITHUB_WORKSPACE}/Artifacts/macOS-universal"
+            cp max-port-*-macOS-universal.dmg max-port-*-macOS-universal-symbols.tar.gz "${GITHUB_WORKSPACE}/Artifacts/macOS-universal/"
+
+      -  name: Verify package layout
+         run: |
+            set -euo pipefail
+            PACKAGE=$(ls Artifacts/macOS-universal/max-port-*-macOS-universal.dmg | head -1)
+            SYMBOLS=$(ls Artifacts/macOS-universal/max-port-*-macOS-universal-symbols.tar.gz | head -1)
+            hdiutil attach -nobrowse -readonly -mountpoint /tmp/max-port-dmg "${PACKAGE}"
+            APP="/tmp/max-port-dmg/M.A.X. Port.app"
+            EXECUTABLE="${APP}/Contents/MacOS/max-port"
+            ls -l /tmp/max-port-dmg
+            ls -lR "${APP}"
+
+            for FILE in Info.plist MacOS/max-port Resources/max-port.icns Resources/PATCHES.RES Resources/LICENSE \
+               Resources/help.json Resources/language.json Resources/maxint.json; do
+               if [ ! -f "${APP}/Contents/${FILE}" ]; then
+                  echo "::error::The app bundle has no Contents/${FILE}."
+                  exit 1
+               fi
+            done
+
+            if [ ! -L /tmp/max-port-dmg/Applications ]; then
+               echo "::error::The disk image has no Applications link."
+               exit 1
+            fi
+
+            plutil -lint "${APP}/Contents/Info.plist"
+            codesign --verify --strict --verbose=2 "${APP}"
+
+            ARCHITECTURES=" $(lipo -archs "${EXECUTABLE}") "
+
+            for ARCHITECTURE in arm64 x86_64; do
+               if [[ "${ARCHITECTURES}" != *" ${ARCHITECTURE} "* ]]; then
+                  echo "::error::The executable has no ${ARCHITECTURE} slice."
+                  exit 1
+               fi
+
+               if ! vtool -arch "${ARCHITECTURE}" -show-build "${EXECUTABLE}" | grep -qE 'minos 13\.3$'; then
+                  vtool -arch "${ARCHITECTURE}" -show-build "${EXECUTABLE}"
+                  echo "::error::The ${ARCHITECTURE} slice does not target macOS 13.3."
+                  exit 1
+               fi
+            done
+
+            otool -L "${EXECUTABLE}"
+
+            if otool -L "${EXECUTABLE}" | grep -vE ':$' | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+               echo "::error::The executable links a library that macOS does not ship."
+               exit 1
+            fi
+
+            mkdir -p verify-symbols
+            tar xzf "${SYMBOLS}" --directory verify-symbols
+            dwarfdump --uuid "${EXECUTABLE}" | awk '{ print $2, $3 }' | sort > uuid-executable.txt
+            dwarfdump --uuid verify-symbols/max-port.dSYM | awk '{ print $2, $3 }' | sort > uuid-symbols.txt
+            cat uuid-executable.txt
+
+            if ! cmp -s uuid-executable.txt uuid-symbols.txt; then
+               cat uuid-symbols.txt
+               echo "::error::The dSYM does not belong to the executable."
+               exit 1
+            fi
+
+            hdiutil detach /tmp/max-port-dmg
+
+      -  name: Upload Artifacts
+         uses: actions/upload-artifact@v7
+         with:
+            name: macOS-universal
+            path: Artifacts
+            retention-days: 3
+
+   # Starts the game from the disk image on both architectures. Without the original game files it stops at its first
+   # run setup, by then it found PATCHES.RES in the bundle and wrote its log and settings to the preferences folder.
+   macOS-universal-check:
+      name: macOS Universal Runtime Check (${{ matrix.runner }})
+      runs-on: ${{ matrix.runner }}
+      needs: macOS-universal
+      timeout-minutes: 10
+
+      strategy:
+         fail-fast: false
+         matrix:
+            runner: [macos-15, macos-15-intel]
+
+      steps:
+      -  name: Download package
+         uses: actions/download-artifact@v8
+         with:
+            name: macOS-universal
+            path: Artifacts/
+
+      -  name: Start the game
+         run: |
+            set -euo pipefail
+            echo "$(sw_vers -productName) $(sw_vers -productVersion) on $(uname -m)"
+
+            PACKAGE=$(ls Artifacts/macOS-universal/max-port-*-macOS-universal.dmg | head -1)
+            APP="${HOME}/Applications/M.A.X. Port.app"
+            PREFERENCES="${HOME}/Library/Application Support/M.A.X. Port"
+
+            hdiutil attach -nobrowse -readonly -mountpoint /tmp/max-port-dmg "${PACKAGE}"
+            mkdir -p "${HOME}/Applications"
+            ditto "/tmp/max-port-dmg/M.A.X. Port.app" "${APP}"
+            hdiutil detach /tmp/max-port-dmg
+
+            codesign --verify --strict --verbose=2 "${APP}"
+
+            "${APP}/Contents/MacOS/max-port" > game-output.txt 2>&1 &
+            GAME=$!
+            sleep 20
+            screencapture -x screen.png || true
+
+            # SDL turns SIGTERM into a quit event, which the setup dialog ignores.
+            if kill -0 "${GAME}" 2> /dev/null; then
+               kill -KILL "${GAME}"
+               wait "${GAME}" || true
+            else
+               STATUS=0
+               wait "${GAME}" || STATUS=$?
+               cat game-output.txt
+               echo "::error::The game exited with status ${STATUS} before its first run setup."
+               exit 1
+            fi
+
+            cat game-output.txt
+            ls -l "${PREFERENCES}"
+
+            for FILE in stdout.txt settings.json; do
+               if [ ! -f "${PREFERENCES}/${FILE}" ]; then
+                  echo "::error::The game did not write ${FILE} to ${PREFERENCES}."
+                  exit 1
+               fi
+            done
+
+            cat "${PREFERENCES}/stdout.txt"
+
+      -  name: Upload screenshot
+         if: always()
+         uses: actions/upload-artifact@v7
+         with:
+            name: macOS-universal-check-${{ matrix.runner }}
+            path: screen.png
+            if-no-files-found: ignore
+            retention-days: 3
+
    Nightly-Release:
       name: Nightly Release
       runs-on: ubuntu-latest
@@ -927,10 +1275,13 @@ jobs:
       - WindowsXP-x64
       - WindowsXP-x86
       - Windows-x64
-      - Windows-x86
       - Linux-deb-x64
       - Linux-arch-x64
       - Linux-flatpak-x64
+      - Linux-steamos-x64
+      - Linux-steamos-x64-check
+      - macOS-universal
+      - macOS-universal-check
 
       permissions:
          contents: write
@@ -977,10 +1328,6 @@ jobs:
             publish "${NIGHTLY_PREFIX}-Windows_x86_64.7z"             artifacts/Windows-x64/Windows-x64/*-win64.7z
             publish "${NIGHTLY_PREFIX}-Windows_x86_64-symbols.7z"     artifacts/Windows-x64/Windows-x64/*-win64-symbols.7z
 
-            publish "${NIGHTLY_PREFIX}-Windows_x86.exe"               artifacts/Windows-x86/Windows-x86/*-win32.exe
-            publish "${NIGHTLY_PREFIX}-Windows_x86.7z"                artifacts/Windows-x86/Windows-x86/*-win32.7z
-            publish "${NIGHTLY_PREFIX}-Windows_x86-symbols.7z"        artifacts/Windows-x86/Windows-x86/*-win32-symbols.7z
-
             publish "${NIGHTLY_PREFIX}-WindowsXP_x86_64.exe"          artifacts/WindowsXP-x64/WindowsXP-x64/*-win64.exe
             publish "${NIGHTLY_PREFIX}-WindowsXP_x86_64.7z"           artifacts/WindowsXP-x64/WindowsXP-x64/*-win64.7z
             publish "${NIGHTLY_PREFIX}-WindowsXP_x86_64-symbols.7z"   artifacts/WindowsXP-x64/WindowsXP-x64/*-win64-symbols.7z
@@ -996,6 +1343,12 @@ jobs:
 
             publish "${NIGHTLY_PREFIX}-Linux_x86_64.pkg.tar.zst"      artifacts/Linux-arch-x64/Linux-x64/max-port-[0-9]*.pkg.tar.zst
             publish "${NIGHTLY_PREFIX}-Linux_x86_64-symbols.pkg.tar.zst" artifacts/Linux-arch-x64/Linux-x64/max-port-debug-*.pkg.tar.zst
+
+            publish "${NIGHTLY_PREFIX}-SteamOS_x86_64.tar.gz"         artifacts/Linux-steamos-x64/SteamOS-x64/max-port-*-SteamOS-x86_64.tar.gz
+            publish "${NIGHTLY_PREFIX}-SteamOS_x86_64-symbols.tar.gz" artifacts/Linux-steamos-x64/SteamOS-x64/max-port-*-SteamOS-x86_64-symbols.tar.gz
+
+            publish "${NIGHTLY_PREFIX}-macOS_universal.dmg"           artifacts/macOS-universal/macOS-universal/max-port-*-macOS-universal.dmg
+            publish "${NIGHTLY_PREFIX}-macOS_universal-symbols.tar.gz" artifacts/macOS-universal/macOS-universal/max-port-*-macOS-universal-symbols.tar.gz
 
             publish "${NIGHTLY_PREFIX}-Source.tar.gz"                 artifacts/Linux-x64/Linux-x64/*-Source.tar.gz
             publish "${NIGHTLY_PREFIX}-Source.7z"                     artifacts/Windows-x64/Windows-x64/*-Source.7z

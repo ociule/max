@@ -51,7 +51,7 @@ class TaskAttack : public Task {
     SmartObjectArray<ResourceID> managed_unit_types;
     bool attack_zone_reached;
     // the defenders' fire on the current target, summed once per turn and target
-    const UnitInfo* fire_target{nullptr};
+    const SpottedUnit* fire_target{nullptr};
     int32_t fire_turn{-1};
     int32_t defenders_fire{0};
 
@@ -60,7 +60,7 @@ class TaskAttack : public Task {
     bool RequestReconUnit(ResourceID unit_type, int32_t safe_distance);
     bool FindReconUnit(ResourceID unit_type, int32_t safe_distance);
     bool IsReconUnitUsable(UnitInfo* unit);
-    bool IsWithinAttackRange(UnitInfo* unit, Point unit_position);
+    bool IsWithinAttackRange(SpottedUnit* target, Point position);
     void GetSafeDistances(int32_t* safe_distance_air, int32_t* safe_distance_ground);
     void UpdateReconUnit();
     void ChooseFirstTarget();
@@ -109,6 +109,7 @@ public:
     bool Execute(UnitInfo& unit);
     void RemoveSelf();
     void RemoveUnit(UnitInfo& unit);
+    void EventTargetLost(SpottedUnit& target);
 
     UnitInfo* DetermineLeader();
     bool MoveCombatUnit(Task* task, UnitInfo* unit);
@@ -126,6 +127,7 @@ public:
     int32_t GetDefendersFire();
 
     bool IsCurrentTarget(const TaskKillUnit* task) const;
+    TaskKillUnit* GetFinisherTask() const;
 
 #if !defined(NDEBUG)
     std::string GetCensus();
