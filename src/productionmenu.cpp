@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "buildmenu.hpp"
 #include "button.hpp"
 #include "factoryexit.hpp"
 #include "game_manager.hpp"
@@ -70,6 +71,14 @@ static const FactoryStatusInfo ProductionMenu_Statuses[FACTORY_STATUS_COUNT] = {
     {"Paused", COLOR_RED_ORANGE},   {"Disabled", COLOR_RED},    {"Building", COLOR_GREEN},
 };
 
+/* What the player asked for, the screen stays open for none. */
+enum ProductionMenuResult {
+    PRODUCTION_MENU_NONE,
+    PRODUCTION_MENU_CLOSE,
+    PRODUCTION_MENU_GO_TO,
+    PRODUCTION_MENU_BUILD,
+};
+
 /* Where the list was when it was last closed. */
 static int32_t ProductionMenu_FirstRow;
 
@@ -78,13 +87,14 @@ class ProductionMenu : public Window {
     SmartPointer<UnitInfo> selected;
     int32_t rows_per_page;
     int32_t first_row;
-    bool exit_loop;
-    bool go_to_selected;
+    ProductionMenuResult result;
+    const char* note;
 
     Image* list_background;
     Image* summary_background;
     Button* button_up;
     Button* button_down;
+    Button* button_build;
     Button* button_done;
 
     void CollectRows();
@@ -92,15 +102,17 @@ class ProductionMenu : public Window {
     void DrawSummary(WindowInfo* window);
     void Draw();
     void Scroll(int32_t first);
-    void Select(int32_t index);
     void Click(Point point);
-    int32_t GetSelectedRow() const;
+    void RequestBuild();
 
 public:
-    ProductionMenu();
+    explicit ProductionMenu(UnitInfo* selected);
     ~ProductionMenu();
 
-    void Run();
+    ProductionMenuResult Run();
+    void Select(int32_t index);
+    int32_t GetSelectedRow() const;
+    UnitInfo* GetSelected() const { return selected.Get(); }
     void ScrollPages(int32_t pages) { Scroll(first_row + pages * rows_per_page); }
 };
 
@@ -199,12 +211,12 @@ static void ProductionMenu_OnClick_Down(ButtonID bid, intptr_t value) {
     reinterpret_cast<ProductionMenu*>(value)->ScrollPages(1);
 }
 
-ProductionMenu::ProductionMenu()
+ProductionMenu::ProductionMenu(UnitInfo* selected)
     : Window(REP_FRME, GameManager_GetDialogWindowCenterMode()),
-      selected(GameManager_SelectedUnit),
+      selected(selected),
       first_row(ProductionMenu_FirstRow),
-      exit_loop(false),
-      go_to_selected(false) {
+      result(PRODUCTION_MENU_NONE),
+      note("") {
     Rect bounds;
     WindowInfo window;
 
@@ -218,7 +230,7 @@ ProductionMenu::ProductionMenu()
     list_background = new (std::nothrow) Image(20, 17, 459, 448);
     list_background->Copy(&window);
 
-    summary_background = new (std::nothrow) Image(492, 60, 140, 320);
+    summary_background = new (std::nothrow) Image(492, 60, 140, 300);
     summary_background->Copy(&window);
 
     rows_per_page = (list_background->GetHeight() - ProductionMenu_HeaderHeight) / ProductionMenu_RowHeight;
@@ -238,6 +250,13 @@ ProductionMenu::ProductionMenu()
     button_down->SetRFunc(&ProductionMenu_OnClick_Down, reinterpret_cast<intptr_t>(this));
     button_down->SetSfx(MBUTT0);
     button_down->RegisterButton(window.id);
+
+    button_build = new (std::nothrow) Button(DPTMNUUP, DPTMNUDN, 509, 369);
+    button_build->Copy(window.id);
+    button_build->SetCaption(_(7b6d), &bounds);
+    button_build->SetRValue(GNW_KB_KEY_B);
+    button_build->SetSfx(MBUTT0);
+    button_build->RegisterButton(window.id);
 
     button_done = new (std::nothrow) Button(DPTMNUUP, DPTMNUDN, 509, 398);
     button_done->Copy(window.id);
@@ -259,6 +278,7 @@ ProductionMenu::~ProductionMenu() {
     delete summary_background;
     delete button_up;
     delete button_down;
+    delete button_build;
     delete button_done;
 }
 
@@ -348,6 +368,9 @@ void ProductionMenu::DrawSummary(WindowInfo* window) {
                          text_uly, 128, 18, ProductionMenu_TextColor);
         }
     }
+
+    Text_TextBox(window->buffer, window->width, note, text_ulx, summary_background->GetULY() + 220, 128, 60,
+                 ProductionMenu_TextColor);
 }
 
 void ProductionMenu::Draw() {
@@ -407,6 +430,7 @@ int32_t ProductionMenu::GetSelectedRow() const {
 void ProductionMenu::Select(int32_t index) {
     if (index >= 0 && index < static_cast<int32_t>(rows.size())) {
         selected = rows[index].factory;
+        note = "";
 
         // scrolls only as far as needed to show the row
         Scroll(std::clamp(first_row, index - rows_per_page + 1, index));
@@ -421,8 +445,7 @@ void ProductionMenu::Click(Point point) {
         const int32_t index = first_row + y / ProductionMenu_RowHeight;
 
         if (index == GetSelectedRow()) {
-            go_to_selected = true;
-            exit_loop = true;
+            result = PRODUCTION_MENU_GO_TO;
 
         } else {
             Select(index);
@@ -430,7 +453,27 @@ void ProductionMenu::Click(Point point) {
     }
 }
 
-void ProductionMenu::Run() {
+void ProductionMenu::RequestBuild() {
+    const int32_t index = GetSelectedRow();
+
+    if (index < 0) {
+        note = "Select a factory first.";
+
+    } else if (rows[index].status == FACTORY_STATUS_UNIT_WAITING) {
+        note = "The finished unit has to leave the factory first.";
+
+    } else if (rows[index].status == FACTORY_STATUS_DISABLED) {
+        note = "The factory is disabled.";
+
+    } else {
+        result = PRODUCTION_MENU_BUILD;
+        return;
+    }
+
+    Draw();
+}
+
+ProductionMenuResult ProductionMenu::Run() {
     if (Remote_IsNetworkGame) {
         GameManager_ProcessState(false);
 
@@ -438,7 +481,7 @@ void ProductionMenu::Run() {
         GameManager_DrawTurnTimer(GameManager_TurnTimerValue, true);
     }
 
-    while (!exit_loop) {
+    while (result == PRODUCTION_MENU_NONE) {
         const int32_t key = get_input();
         MouseEvent mouse_event;
 
@@ -468,13 +511,17 @@ void ProductionMenu::Run() {
             } break;
 
             case GNW_KB_KEY_KP_ENTER: {
-                go_to_selected = true;
-                exit_loop = true;
+                result = GetSelectedRow() >= 0 ? PRODUCTION_MENU_GO_TO : PRODUCTION_MENU_CLOSE;
+            } break;
+
+            case GNW_KB_KEY_B:
+            case GNW_KB_KEY_SHIFT_B: {
+                RequestBuild();
             } break;
 
             case GNW_KB_KEY_TAB:
             case GNW_KB_KEY_ESCAPE: {
-                exit_loop = true;
+                result = PRODUCTION_MENU_CLOSE;
             } break;
         }
 
@@ -489,16 +536,15 @@ void ProductionMenu::Run() {
             if (rows.size() != count) {
                 Scroll(first_row);
             }
+
+            if (result != PRODUCTION_MENU_NONE && GetSelectedRow() < 0) {
+                result = PRODUCTION_MENU_CLOSE;
+            }
         }
 
         if (GameManager_RequestMenuExit) {
-            exit_loop = true;
+            result = PRODUCTION_MENU_CLOSE;
         }
-    }
-
-    if (go_to_selected && GetSelectedRow() >= 0) {
-        GameManager_MenuUnitSelect(selected.Get());
-        GameManager_UpdateMainMapView(MAP_VIEW_CENTER, selected->grid_x, selected->grid_y);
     }
 
     if (Remote_IsNetworkGame) {
@@ -507,6 +553,81 @@ void ProductionMenu::Run() {
     } else {
         Remote_PauseTimeStamp = timer_get();
     }
+
+    return result;
 }
 
-void ProductionMenu_Menu() { ProductionMenu().Run(); }
+/* Returns true if the player gave the factory a new build order. */
+static bool ProductionMenu_Build(UnitInfo* factory) {
+    const bool was_building = factory->GetOrder() == ORDER_BUILD;
+
+    GameManager_MenuUnitSelect(factory);
+
+    if (was_building) {
+        // the build menu works on a paused factory
+        GameManager_SelectBuildSite(factory);
+        GameManager_ProcessTick(false);
+    }
+
+    const bool result = BuildMenu_Menu(factory);
+
+    if (!result && was_building && factory->GetOrder() == ORDER_HALT_BUILDING &&
+        factory->GetOrderState() == ORDER_STATE_EXECUTING_ORDER) {
+        // the player only had a look, the factory goes on
+        factory->BuildOrder();
+    }
+
+    // the order has to take effect first: to pause a factory that has not started yet would give supplies to its base
+    while (factory->GetOrder() == ORDER_BUILD && factory->GetOrderState() == ORDER_STATE_INIT &&
+           !GameManager_RequestMenuExit) {
+        GameManager_ProcessTick(true);
+    }
+
+    GameManager_DisableMainMenu();
+
+    return result;
+}
+
+void ProductionMenu_Menu() {
+    SmartPointer<UnitInfo> old_unit(GameManager_SelectedUnit);
+    SmartPointer<UnitInfo> selected(old_unit);
+    int32_t next_row = -1;
+
+    for (;;) {
+        ProductionMenuResult result;
+        int32_t row;
+
+        {
+            ProductionMenu menu(selected.Get());
+
+            menu.Select(next_row);
+            result = menu.Run();
+            selected = menu.GetSelected();
+            row = menu.GetSelectedRow();
+        }
+
+        if (result == PRODUCTION_MENU_BUILD) {
+            // with its new order the factory moves down the list and the next one takes its row
+            next_row = ProductionMenu_Build(selected.Get()) ? row : -1;
+
+            if (!GameManager_RequestMenuExit) {
+                continue;
+            }
+
+        } else if (result == PRODUCTION_MENU_GO_TO) {
+            GameManager_MenuUnitSelect(selected.Get());
+            GameManager_UpdateMainMapView(MAP_VIEW_CENTER, selected->grid_x, selected->grid_y);
+
+            return;
+        }
+
+        break;
+    }
+
+    if (old_unit != GameManager_SelectedUnit) {
+        const bool is_lost = old_unit != nullptr && (old_unit->GetOrder() == ORDER_EXPLODE ||
+                                                     old_unit->GetOrderState() == ORDER_STATE_DESTROY);
+
+        GameManager_MenuUnitSelect(is_lost ? nullptr : old_unit.Get());
+    }
+}

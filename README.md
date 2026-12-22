@@ -33,6 +33,12 @@ The `prod` branch of this fork is upstream M.A.X. Port plus the changes below. E
 - A unit that runs out of speed keeps its path. Press **Done** in its menu to send it on in the next turn.
 - The destination is saved with the game. It is not available in network games.
 
+**Production overview** (`production_overview`). One screen with all your factories: what each one builds, the turns left, its queue and its destination.
+
+- Press **Tab** to open and close it. Factories that need you come first: a finished unit waits inside, idle, stopped or paused.
+- Choose a factory with a click or the arrow keys. Click it again or press **Enter** to go there.
+- Press **B** or **Build** for its build menu. After an order the list goes on to the next factory. If you cancel, a factory that was building carries on.
+
 **Build menu hotkeys** (`build_hotkeys`). Press **B** to open the build menu, then the initials of the item, then **Enter**: **C** for Connector, **P G** for Power Generator. **1**, **2** and **3** choose the build speed.
 
 **Group sentry key** (`sentry_hotkey`). **S** puts the idle units of a selected group on sentry.
