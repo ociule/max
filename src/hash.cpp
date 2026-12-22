@@ -21,6 +21,8 @@
 
 #include "hash.hpp"
 
+#include <vector>
+
 #include "resource_manager.hpp"
 
 #define HASH_UNIT_HASH_SIZE 8192
@@ -254,6 +256,59 @@ void MapHash::FileLoad(SmartFileReader& file) {
             object->FileLoad(file);
             entry[(object->GetY() ^ (object->GetX() << x_shift)) % hash_size].PushBack(*object);
         }
+    }
+
+    RemoveStaleEntries();
+}
+
+/* A unit listed in a cell that it does not occupy would block that cell for ever. Such ghosts come from saves taken
+ * while a move was in progress or after a cancelled move: the flag that tells the unit its destination cell is only
+ * reserved is not saved. The cells of a unit are its own cell, plus the three others of a building.
+ */
+void MapHash::RemoveStaleEntries() {
+    int32_t removed = 0;
+
+    for (int32_t index = 0; index < hash_size; ++index) {
+        auto object = entry[index].Begin();
+        auto object_end = entry[index].End();
+
+        while (object != object_end) {
+            std::vector<SmartPointer<UnitInfo>> stale;
+
+            for (auto unit = (*object).GetList().Begin(), unit_end = (*object).GetList().End(); unit != unit_end;
+                 ++unit) {
+                const int32_t size = ((*unit).flags & BUILDING) ? 2 : 1;
+                const int32_t dx = static_cast<int32_t>((*object).GetX()) - (*unit).grid_x;
+                const int32_t dy = static_cast<int32_t>((*object).GetY()) - (*unit).grid_y;
+
+                if (dx < 0 || dx >= size || dy < 0 || dy >= size) {
+                    stale.emplace_back(unit->Get());
+                }
+            }
+
+            for (auto& unit : stale) {
+                SDL_Log("Save: dropped %s %u from map cell %d-%d, it is at %d-%d.", "unit", unit->GetId(),
+                        (*object).GetX() + 1, (*object).GetY() + 1, unit->grid_x + 1, unit->grid_y + 1);
+
+                (*object).Remove(unit.Get());
+                ++removed;
+            }
+
+            if ((*object).GetList().GetCount()) {
+                ++object;
+
+            } else {
+                auto next = object;
+
+                ++next;
+                entry[index].Remove(object);
+                object = next;
+            }
+        }
+    }
+
+    if (removed) {
+        SDL_Log("Save: %d stale map cell entries dropped.", removed);
     }
 }
 

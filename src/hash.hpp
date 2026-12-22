@@ -34,6 +34,7 @@ class MapHash {
     void Init(uint16_t size);
     void AddEx(UnitInfo* unit, uint16_t grid_x, uint16_t grid_y, bool mode);
     void RemoveEx(UnitInfo* unit, uint16_t grid_x, uint16_t grid_y);
+    void RemoveStaleEntries();
 
 public:
     MapHash(uint16_t hash_size);
