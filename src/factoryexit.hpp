@@ -35,12 +35,17 @@ Point FactoryExit_GetDestination(UnitInfo* factory);
 void FactoryExit_SetDestination(UnitInfo* factory, Point destination);
 void FactoryExit_ClearDestination(UnitInfo* factory);
 
-/// The type of units the factory builds can stand on the terrain of the cell.
-bool FactoryExit_IsValidDestination(UnitInfo* factory, Point destination);
-
 /// The player is choosing the destination of the factory on the map.
 bool FactoryExit_IsPicking(UnitInfo* factory);
-void FactoryExit_SetPicking(UnitInfo* factory, bool picking);
+
+/// Starts the choice, or ends it without a change.
+void FactoryExit_TogglePicking(UnitInfo* factory);
+
+/// The player may choose the cell: the factory itself, or terrain that suits the units it builds.
+bool FactoryExit_CanPick(UnitInfo* factory, Point cell);
+
+/// Ends the choice with the cell as the destination. The factory's own cells remove the destination.
+void FactoryExit_Pick(UnitInfo* factory, Point cell);
 
 /// Starts the way out of the unit that waits in the factory, returns false if it has to stay for now.
 bool FactoryExit_ReleaseUnit(UnitInfo* factory);

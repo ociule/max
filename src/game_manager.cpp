@@ -390,7 +390,6 @@ static void GameManager_DrawMouseCoordinates(int32_t x, int32_t y);
 static bool GameManager_HandleProximityOverlaps();
 static bool GameManager_IsValidStartingPosition(int32_t grid_x, int32_t grid_y);
 static uint8_t GameManager_GetWindowCursor(int32_t grid_x, int32_t grid_y);
-static void GameManager_PickFactoryDestination(UnitInfo* factory, Point position);
 static void GameManager_PathBuild(UnitInfo* unit);
 static void GameManager_ReloadUnit(UnitInfo* unit1, UnitInfo* unit2);
 static void GameManager_RepairUnit(UnitInfo* unit1, UnitInfo* unit2);
@@ -2681,7 +2680,7 @@ static bool GameManager_FactoryDestinationHotkey(int32_t key) {
         GameManager_MenuUnitSelect(&*factory);
     }
 
-    UnitsManager_Popup_OnClick_ExitDestination(0, &*factory);
+    FactoryExit_TogglePicking(&*factory);
 
     return true;
 }
@@ -4298,26 +4297,6 @@ bool GameManager_IsValidStartingPosition(int32_t grid_x, int32_t grid_y) {
     return true;
 }
 
-void GameManager_PickFactoryDestination(UnitInfo* factory, Point position) {
-    const int32_t size = (factory->flags & BUILDING) ? 2 : 1;
-
-    if (position.x >= factory->grid_x && position.x < factory->grid_x + size && position.y >= factory->grid_y &&
-        position.y < factory->grid_y + size) {
-        FactoryExit_ClearDestination(factory);
-        MessageManager_DrawMessage("Finished units wait inside the factory.", MESSAGE_BOX_INFO, MESSAGE_BOX_MODELESS);
-
-    } else {
-        char text[100];
-
-        FactoryExit_SetDestination(factory, position);
-        snprintf(text, sizeof(text), "Finished units go to %i-%i.", position.x + 1, position.y + 1);
-        MessageManager_DrawMessage(text, MESSAGE_BOX_INFO, MESSAGE_BOX_MODELESS);
-    }
-
-    FactoryExit_SetPicking(factory, false);
-    GameManager_UpdateDrawBounds();
-}
-
 uint8_t GameManager_GetWindowCursor(int32_t grid_x, int32_t grid_y) {
     UnitInfo* team_unit = Access_GetTeamUnit(grid_x, grid_y, GameManager_PlayerTeam, SELECTABLE);
     UnitInfo* unit_under_cursor = team_unit;
@@ -4460,10 +4439,8 @@ uint8_t GameManager_GetWindowCursor(int32_t grid_x, int32_t grid_y) {
     }
 
     if (FactoryExit_IsPicking(&*GameManager_SelectedUnit)) {
-        return (GameManager_SelectedUnit == team_unit ||
-                FactoryExit_IsValidDestination(&*GameManager_SelectedUnit, Point(grid_x, grid_y)))
-                   ? CURSOR_UNIT_GO
-                   : CURSOR_UNIT_NO_GO;
+        return FactoryExit_CanPick(&*GameManager_SelectedUnit, Point(grid_x, grid_y)) ? CURSOR_UNIT_GO
+                                                                                      : CURSOR_UNIT_NO_GO;
     }
 
     if ((GameManager_SelectedUnit->GetOrder() == ORDER_BUILD ||
@@ -6811,7 +6788,7 @@ void GameManager_ProcessInput() {
 
                         if (cursor == CURSOR_UNIT_GO || cursor == CURSOR_WAY) {
                             if (FactoryExit_IsPicking(&*GameManager_SelectedUnit)) {
-                                GameManager_PickFactoryDestination(&*GameManager_SelectedUnit, minimap_position);
+                                FactoryExit_Pick(&*GameManager_SelectedUnit, minimap_position);
 
                             } else if (GameManager_SelectedUnit->GetOrderState() != ORDER_STATE_UNIT_READY) {
                                 GameManager_SetUnitOrder(
@@ -6993,8 +6970,7 @@ void GameManager_ProcessInput() {
                                         case CURSOR_WAY: {
                                             if (GameManager_SelectedUnit != nullptr) {
                                                 if (FactoryExit_IsPicking(&*GameManager_SelectedUnit)) {
-                                                    GameManager_PickFactoryDestination(&*GameManager_SelectedUnit,
-                                                                                       GameManager_MousePosition);
+                                                    FactoryExit_Pick(&*GameManager_SelectedUnit, GameManager_MousePosition);
 
                                                 } else if (GameManager_SelectedUnit->enter_mode) {
                                                     GameManager_SetUnitOrder(ORDER_MOVE_TO_UNIT, ORDER_STATE_INIT,
