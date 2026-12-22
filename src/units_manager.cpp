@@ -382,10 +382,7 @@ UnitValues* UnitsManager_GetCurrentUnitValues(CTInfo* team_info, ResourceID unit
     return team_info->team_units->GetCurrentUnitValues(unit_type);
 }
 
-void UnitsManager_Popup_OnClick_Sentry(ButtonID bid, UnitInfo* unit) {
-    GameManager_DeinitPopupButtons(true);
-    GameManager_UpdateDrawBounds();
-
+void UnitsManager_ToggleSentry(UnitInfo* unit) {
     unit->path = nullptr;
     unit->disabled_reaction_fire = false;
     unit->auto_survey = false;
@@ -394,13 +391,19 @@ void UnitsManager_Popup_OnClick_Sentry(ButtonID bid, UnitInfo* unit) {
         Remote_SendNetPacket_38(unit);
     }
 
-    if (unit->GetOrder() == ORDER_SENTRY) {
-        UnitsManager_SetNewOrder(unit, ORDER_AWAIT, ORDER_STATE_EXECUTING_ORDER);
-        GameManager_UpdateInfoDisplay(unit);
+    UnitsManager_SetNewOrder(unit, unit->GetOrder() == ORDER_SENTRY ? ORDER_AWAIT : ORDER_SENTRY,
+                             ORDER_STATE_EXECUTING_ORDER);
+}
 
-    } else {
-        UnitsManager_SetNewOrder(unit, ORDER_SENTRY, ORDER_STATE_EXECUTING_ORDER);
-        GameManager_UpdateInfoDisplay(unit);
+void UnitsManager_Popup_OnClick_Sentry(ButtonID bid, UnitInfo* unit) {
+    const bool was_on_sentry = unit->GetOrder() == ORDER_SENTRY;
+
+    GameManager_DeinitPopupButtons(true);
+    GameManager_UpdateDrawBounds();
+    UnitsManager_ToggleSentry(unit);
+    GameManager_UpdateInfoDisplay(unit);
+
+    if (!was_on_sentry) {
         GameManager_AutoSelectNext(unit);
     }
 }

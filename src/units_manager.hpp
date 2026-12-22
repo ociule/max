@@ -76,6 +76,9 @@ void UnitsManager_EndAttack(UnitInfo* unit);
 SmartPointer<UnitInfo> UnitsManager_SpawnUnit(ResourceID unit_type, uint16_t team, int32_t grid_x, int32_t grid_y,
                                               UnitInfo* parent);
 void UnitsManager_ProcessOrders();
+
+/// Puts the unit on sentry, or takes it off if it is on sentry.
+void UnitsManager_ToggleSentry(UnitInfo* unit);
 void UnitsManager_NewOrderWhileScaling(UnitInfo* unit);
 void UnitsManager_SetNewOrderInt(UnitInfo* unit, const UnitOrderType order, const UnitOrderStateType state);
 void UnitsManager_SetNewOrder(UnitInfo* unit, const UnitOrderType order, const UnitOrderStateType state);
