@@ -23,6 +23,7 @@
 
 #include "access.hpp"
 #include "color.h"
+#include "factoryexit.hpp"
 #include "game_manager.hpp"
 #include "gfx.hpp"
 #include "researchmenu.hpp"
@@ -305,6 +306,18 @@ void DrawMap_RedrawUnit(UnitInfo* unit, void (*callback)(int32_t ulx, int32_t ul
     if (unit->team == GameManager_PlayerTeam) {
         UnitInfo* parent = unit->GetParent();
 
+        if (FactoryExit_HasDestination(unit)) {
+            const Point destination = FactoryExit_GetDestination(unit);
+
+            // only within the map view, the drawing functions do not clip whole squares outside of it
+            if (destination.x * GFX_MAP_TILE_SIZE <= GameManager_MapWindowDrawBounds.lrx &&
+                (destination.x + 1) * GFX_MAP_TILE_SIZE > GameManager_MapWindowDrawBounds.ulx &&
+                destination.y * GFX_MAP_TILE_SIZE <= GameManager_MapWindowDrawBounds.lry &&
+                (destination.y + 1) * GFX_MAP_TILE_SIZE > GameManager_MapWindowDrawBounds.uly) {
+                callback(destination.x, destination.y);
+            }
+        }
+
         if (parent) {
             if ((unit->GetOrder() == ORDER_IDLE ||
                  (unit->GetOrder() == ORDER_BUILD && unit->GetOrderState() == ORDER_STATE_UNIT_READY &&
@@ -364,7 +377,8 @@ void DrawMap_RenderBuildMarker() {
         if (unit->team == GameManager_PlayerTeam &&
             (unit->GetOrder() == ORDER_IDLE ||
              (unit->GetOrder() == ORDER_BUILD && unit->GetOrderState() == ORDER_STATE_UNIT_READY &&
-              !(unit->flags & STATIONARY)))) {
+              !(unit->flags & STATIONARY)) ||
+             FactoryExit_HasDestination(unit))) {
             struct ImageSimpleHeader* image;
 
             --DrawMap_BuildMMarkDelayCounter;

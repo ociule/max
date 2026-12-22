@@ -23,6 +23,7 @@ set(LOCAL_GAME_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/unitinfogroup.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/registerarray.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/units_manager.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/factoryexit.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/teamunits.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/window_manager.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/resourcetable.cpp

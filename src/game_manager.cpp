@@ -35,6 +35,7 @@
 #include "chatmenu.hpp"
 #include "cursor.hpp"
 #include "drawmap.hpp"
+#include "factoryexit.hpp"
 #include "flicsmgr.hpp"
 #include "gfx.hpp"
 #include "hash.hpp"
@@ -387,6 +388,7 @@ static void GameManager_DrawMouseCoordinates(int32_t x, int32_t y);
 static bool GameManager_HandleProximityOverlaps();
 static bool GameManager_IsValidStartingPosition(int32_t grid_x, int32_t grid_y);
 static uint8_t GameManager_GetWindowCursor(int32_t grid_x, int32_t grid_y);
+static void GameManager_PickFactoryDestination(UnitInfo* factory, Point position);
 static void GameManager_PathBuild(UnitInfo* unit);
 static void GameManager_ReloadUnit(UnitInfo* unit1, UnitInfo* unit2);
 static void GameManager_RepairUnit(UnitInfo* unit1, UnitInfo* unit2);
@@ -2604,6 +2606,35 @@ void GameManager_ResetRenderState() {
     MessageManager_ClearMessageBox();
 }
 
+/* The key of the "Exit to" popup button also works without the popup, whatever the factory is doing. While a finished
+ * unit waits inside, the game selects that unit in place of the factory and the factory has no popup at all.
+ */
+static bool GameManager_FactoryDestinationHotkey(int32_t key) {
+    if (key != '4' && toupper(key) != 'E') {
+        return false;
+    }
+
+    SmartPointer<UnitInfo> factory(GameManager_SelectedUnit);
+
+    if (factory->GetOrder() == ORDER_IDLE && factory->GetParent() != nullptr) {
+        factory = factory->GetParent();
+    }
+
+    if (!FactoryExit_IsSupported(&*factory) || factory->GetOrderState() == ORDER_STATE_DESTROY) {
+        return false;
+    }
+
+    ResourceManager_GetSoundManager().PlaySfx(KCARG0);
+
+    if (GameManager_SelectedUnit != factory) {
+        GameManager_MenuUnitSelect(&*factory);
+    }
+
+    UnitsManager_Popup_OnClick_ExitDestination(0, &*factory);
+
+    return true;
+}
+
 bool GameManager_ProcessPopupMenuInput(int32_t key) {
     if (key > 255 || key < 0 || GameManager_SelectedUnit == nullptr ||
         GameManager_SelectedUnit->team != GameManager_PlayerTeam ||
@@ -2618,6 +2649,10 @@ bool GameManager_ProcessPopupMenuInput(int32_t key) {
         ((GameManager_SelectedUnit->flags & MOBILE_LAND_UNIT) &&
          GameManager_SelectedUnit->GetOrderState() == ORDER_STATE_UNIT_READY)) {
         return false;
+    }
+
+    if (GameManager_FactoryDestinationHotkey(key)) {
+        return true;
     }
 
     switch (GameManager_SelectedUnit->GetOrder()) {
@@ -4212,6 +4247,26 @@ bool GameManager_IsValidStartingPosition(int32_t grid_x, int32_t grid_y) {
     return true;
 }
 
+void GameManager_PickFactoryDestination(UnitInfo* factory, Point position) {
+    const int32_t size = (factory->flags & BUILDING) ? 2 : 1;
+
+    if (position.x >= factory->grid_x && position.x < factory->grid_x + size && position.y >= factory->grid_y &&
+        position.y < factory->grid_y + size) {
+        FactoryExit_ClearDestination(factory);
+        MessageManager_DrawMessage("Finished units wait inside the factory.", MESSAGE_BOX_INFO, MESSAGE_BOX_MODELESS);
+
+    } else {
+        char text[100];
+
+        FactoryExit_SetDestination(factory, position);
+        snprintf(text, sizeof(text), "Finished units go to %i-%i.", position.x + 1, position.y + 1);
+        MessageManager_DrawMessage(text, MESSAGE_BOX_INFO, MESSAGE_BOX_MODELESS);
+    }
+
+    FactoryExit_SetPicking(factory, false);
+    GameManager_UpdateDrawBounds();
+}
+
 uint8_t GameManager_GetWindowCursor(int32_t grid_x, int32_t grid_y) {
     UnitInfo* team_unit = Access_GetTeamUnit(grid_x, grid_y, GameManager_PlayerTeam, SELECTABLE);
     UnitInfo* unit_under_cursor = team_unit;
@@ -4351,6 +4406,13 @@ uint8_t GameManager_GetWindowCursor(int32_t grid_x, int32_t grid_y) {
         }
 
         return result;
+    }
+
+    if (FactoryExit_IsPicking(&*GameManager_SelectedUnit)) {
+        return (GameManager_SelectedUnit == team_unit ||
+                FactoryExit_IsValidDestination(&*GameManager_SelectedUnit, Point(grid_x, grid_y)))
+                   ? CURSOR_UNIT_GO
+                   : CURSOR_UNIT_NO_GO;
     }
 
     if ((GameManager_SelectedUnit->GetOrder() == ORDER_BUILD ||
@@ -6691,7 +6753,10 @@ void GameManager_ProcessInput() {
                         cursor = GameManager_GetWindowCursor(minimap_position.x, minimap_position.y);
 
                         if (cursor == CURSOR_UNIT_GO || cursor == CURSOR_WAY) {
-                            if (GameManager_SelectedUnit->GetOrderState() != ORDER_STATE_UNIT_READY) {
+                            if (FactoryExit_IsPicking(&*GameManager_SelectedUnit)) {
+                                GameManager_PickFactoryDestination(&*GameManager_SelectedUnit, minimap_position);
+
+                            } else if (GameManager_SelectedUnit->GetOrderState() != ORDER_STATE_UNIT_READY) {
                                 GameManager_SetUnitOrder(
                                     ORDER_MOVE, cursor == CURSOR_UNIT_GO ? ORDER_STATE_INIT : ORDER_STATE_MOVE_INIT,
                                     &*GameManager_SelectedUnit, minimap_position.x, minimap_position.y);
@@ -6870,7 +6935,11 @@ void GameManager_ProcessInput() {
                                         case CURSOR_UNIT_GO:
                                         case CURSOR_WAY: {
                                             if (GameManager_SelectedUnit != nullptr) {
-                                                if (GameManager_SelectedUnit->enter_mode) {
+                                                if (FactoryExit_IsPicking(&*GameManager_SelectedUnit)) {
+                                                    GameManager_PickFactoryDestination(&*GameManager_SelectedUnit,
+                                                                                       GameManager_MousePosition);
+
+                                                } else if (GameManager_SelectedUnit->enter_mode) {
                                                     GameManager_SetUnitOrder(ORDER_MOVE_TO_UNIT, ORDER_STATE_INIT,
                                                                              &*GameManager_SelectedUnit, unit->grid_x,
                                                                              unit->grid_y);
@@ -7144,6 +7213,11 @@ void GameManager_MenuUnitSelect(UnitInfo* unit) {
             GameManager_MarkRangeIndicatorsDirty(&*GameManager_SelectedUnit);
             GameManager_SelectedUnit->RefreshScreen();
             ResourceManager_GetSoundManager().PlaySfx(&*GameManager_SelectedUnit, Unit::SFX_TYPE_INVALID);
+
+            if (FactoryExit_HasDestination(&*GameManager_SelectedUnit)) {
+                // takes the mark off the destination
+                GameManager_UpdateDrawBounds();
+            }
         }
 
         Gamemanager_FlicButton->Enable(unit && unit->team == GameManager_PlayerTeam);
