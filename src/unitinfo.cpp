@@ -2524,8 +2524,17 @@ void UnitInfo::FileLoad(SmartFileReader& file) noexcept {
 
     UnitInfo_BuildList_FileLoad(&build_list, file);
 
-    if (state == ORDER_STATE_NEW_ORDER || state == ORDER_STATE_MOVE_GETTING_PATH || state == ORDER_STATE_ISSUING_PATH ||
-        state == ORDER_STATE_IN_TRANSITION || state == ORDER_STATE_IN_PROGRESS) {
+    if (flags & MISSILE_UNIT) {
+        // A missile in flight is only advanced in the IN_PROGRESS state. Resetting it to EXECUTING_ORDER like a unit
+        // that waits for a path request leaves it hanging in the air forever, and a missile keeps the orders pending
+        // flag raised, so the whole game stops moving. A save made like that is repaired here.
+        if (orders == ORDER_MOVE && state == ORDER_STATE_EXECUTING_ORDER) {
+            state = ORDER_STATE_IN_PROGRESS;
+        }
+
+    } else if (state == ORDER_STATE_NEW_ORDER || state == ORDER_STATE_MOVE_GETTING_PATH ||
+               state == ORDER_STATE_ISSUING_PATH || state == ORDER_STATE_IN_TRANSITION ||
+               state == ORDER_STATE_IN_PROGRESS) {
         state = ORDER_STATE_EXECUTING_ORDER;
     }
 
