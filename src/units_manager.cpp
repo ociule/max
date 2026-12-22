@@ -867,19 +867,8 @@ void UnitsManager_Popup_OnClick_StartBuild(ButtonID bid, UnitInfo* unit) {
     GameManager_EnableMainMenu(unit);
 }
 
-void UnitsManager_Popup_OnClick_ExitDestination(int32_t bid, UnitInfo* unit) {
-    GameManager_DeinitPopupButtons(true);
-
-    if (FactoryExit_IsPicking(unit)) {
-        FactoryExit_SetPicking(unit, false);
-        MessageManager_ClearMessageBox();
-
-    } else {
-        FactoryExit_SetPicking(unit, true);
-        MessageManager_DrawMessage(
-            "Click where finished units should go. Click on the factory itself to have them wait inside again.",
-            MESSAGE_BOX_INFO, MESSAGE_BOX_MODELESS);
-    }
+static void UnitsManager_Popup_OnClick_ExitDestination(ButtonID bid, UnitInfo* unit) {
+    FactoryExit_TogglePicking(unit);
 }
 
 void UnitsManager_Popup_InitFactories(UnitInfo* unit, struct PopupButtons* buttons) {

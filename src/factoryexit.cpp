@@ -23,7 +23,6 @@
 
 #include <SDL3/SDL.h>
 
-#include <algorithm>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -32,6 +31,7 @@
 #include "cursor.hpp"
 #include "enums.hpp"
 #include "game_manager.hpp"
+#include "message_manager.hpp"
 #include "path.hpp"
 #include "remote.hpp"
 #include "resource_manager.hpp"
@@ -57,23 +57,44 @@ static bool FactoryExit_IsInsideMap(Point cell) {
     return cell.x >= 0 && cell.x < ResourceManager_MapSize.x && cell.y >= 0 && cell.y < ResourceManager_MapSize.y;
 }
 
-static bool FactoryExit_IsFactory(UnitInfo* unit) {
-    switch (unit->GetUnitType()) {
-        case SHIPYARD:
-        case LIGHTPLT:
-        case LANDPLT:
-        case AIRPLT:
+/* A unit that stands for all those the factory builds, INVALID_ID if the unit is not a factory. */
+static ResourceID FactoryExit_GetTypicalUnit(UnitInfo* factory) {
+    switch (factory->GetUnitType()) {
+        case SHIPYARD: {
+            return CORVETTE;
+        } break;
+
+        case LIGHTPLT: {
+            return SCOUT;
+        } break;
+
+        case LANDPLT: {
+            return TANK;
+        } break;
+
+        case AIRPLT: {
+            return FIGHTER;
+        } break;
+
         case TRAINHAL: {
-            return true;
+            return INFANTRY;
         } break;
 
         default: {
-            return false;
+            return INVALID_ID;
         } break;
     }
 }
 
-bool FactoryExit_IsSupported(UnitInfo* factory) { return !Remote_IsNetworkGame && FactoryExit_IsFactory(factory); }
+/* Every factory is two cells wide and high. */
+static bool FactoryExit_IsFactoryCell(UnitInfo* factory, Point cell) {
+    return cell.x >= factory->grid_x && cell.x <= factory->grid_x + 1 && cell.y >= factory->grid_y &&
+           cell.y <= factory->grid_y + 1;
+}
+
+bool FactoryExit_IsSupported(UnitInfo* factory) {
+    return !Remote_IsNetworkGame && FactoryExit_GetTypicalUnit(factory) != INVALID_ID;
+}
 
 Point FactoryExit_GetDestination(UnitInfo* factory) {
     return Point(FactoryExit_Decode(factory->fire_on_grid_x), FactoryExit_Decode(factory->fire_on_grid_y));
@@ -89,53 +110,60 @@ void FactoryExit_SetDestination(UnitInfo* factory, Point destination) {
 }
 
 void FactoryExit_ClearDestination(UnitInfo* factory) {
-    if (FactoryExit_IsFactory(factory)) {
+    if (FactoryExit_GetTypicalUnit(factory) != INVALID_ID) {
         factory->fire_on_grid_x = 0;
         factory->fire_on_grid_y = 0;
     }
-}
-
-bool FactoryExit_IsValidDestination(UnitInfo* factory, Point destination) {
-    ResourceID unit_type;
-
-    if (!FactoryExit_IsInsideMap(destination)) {
-        return false;
-    }
-
-    switch (factory->GetUnitType()) {
-        case SHIPYARD: {
-            unit_type = CORVETTE;
-        } break;
-
-        case LIGHTPLT: {
-            unit_type = SCOUT;
-        } break;
-
-        case LANDPLT: {
-            unit_type = TANK;
-        } break;
-
-        case TRAINHAL: {
-            unit_type = INFANTRY;
-        } break;
-
-        default: {
-            return true;
-        } break;
-    }
-
-    return ResourceManager_GetUnit(unit_type).GetLandType() &
-           Access_GetModifiedSurfaceType(destination.x, destination.y);
 }
 
 bool FactoryExit_IsPicking(UnitInfo* factory) {
     return factory->cursor == CURSOR_PATH && FactoryExit_IsSupported(factory);
 }
 
-void FactoryExit_SetPicking(UnitInfo* factory, bool picking) {
+static void FactoryExit_SetPicking(UnitInfo* factory, bool picking) {
     factory->cursor = picking ? CURSOR_PATH : CURSOR_HIDDEN;
     factory->targeting_mode = false;
     factory->enter_mode = false;
+}
+
+void FactoryExit_TogglePicking(UnitInfo* factory) {
+    const bool picking = !FactoryExit_IsPicking(factory);
+
+    GameManager_DeinitPopupButtons(true);
+    FactoryExit_SetPicking(factory, picking);
+
+    if (picking) {
+        MessageManager_DrawMessage(
+            "Click where finished units should go. Click on the factory itself to have them wait inside again.",
+            MESSAGE_BOX_INFO, MESSAGE_BOX_MODELESS);
+
+    } else {
+        MessageManager_ClearMessageBox();
+    }
+}
+
+bool FactoryExit_CanPick(UnitInfo* factory, Point cell) {
+    return FactoryExit_IsFactoryCell(factory, cell) ||
+           (FactoryExit_IsInsideMap(cell) &&
+            (ResourceManager_GetUnit(FactoryExit_GetTypicalUnit(factory)).GetLandType() &
+             Access_GetModifiedSurfaceType(cell.x, cell.y)));
+}
+
+void FactoryExit_Pick(UnitInfo* factory, Point cell) {
+    char text[100];
+
+    if (FactoryExit_IsFactoryCell(factory, cell)) {
+        FactoryExit_ClearDestination(factory);
+        snprintf(text, sizeof(text), "Finished units wait inside the factory.");
+
+    } else {
+        FactoryExit_SetDestination(factory, cell);
+        snprintf(text, sizeof(text), "Finished units go to %i-%i.", cell.x + 1, cell.y + 1);
+    }
+
+    MessageManager_DrawMessage(text, MESSAGE_BOX_INFO, MESSAGE_BOX_MODELESS);
+    FactoryExit_SetPicking(factory, false);
+    GameManager_UpdateDrawBounds();
 }
 
 static bool FactoryExit_IsOpen(UnitInfo* unit, Point cell) {
@@ -194,52 +222,48 @@ static size_t FactoryExit_GetIndex(Point cell) {
     return static_cast<size_t>(cell.y) * ResourceManager_MapSize.x + cell.x;
 }
 
-/* Spreads from the cells over the map as far as the unit can go, nearest cells first. Own mobile units do not stop it,
- * they may still move out of the way. It ends early at the first cell that is_goal accepts.
+/* Spreads from the starts over the map as far as the unit can go. Own mobile units do not stop it, they may still move
+ * out of the way.
  *
- * Returns the cells reached.
+ * Returns for each cell the index of the start with the shortest way to it, or -1 if the unit cannot get there.
  */
-template <typename Goal>
-static std::vector<bool> FactoryExit_Spread(UnitInfo* unit, std::vector<Point> cells, Goal is_goal) {
-    std::vector<bool> reached(static_cast<size_t>(ResourceManager_MapSize.x) * ResourceManager_MapSize.y);
+static std::vector<int8_t> FactoryExit_Spread(UnitInfo* unit, const std::vector<Point>& starts) {
+    std::vector<int8_t> origins(static_cast<size_t>(ResourceManager_MapSize.x) * ResourceManager_MapSize.y, -1);
+    std::vector<Point> cells = starts;
 
-    for (const Point& cell : cells) {
-        reached[FactoryExit_GetIndex(cell)] = true;
+    for (size_t i = 0; i < starts.size(); ++i) {
+        origins[FactoryExit_GetIndex(starts[i])] = i;
     }
 
     for (size_t i = 0; i < cells.size(); ++i) {
         const Point cell = cells[i];
 
-        if (is_goal(cell)) {
-            break;
-        }
-
         for (const Point& offset : DIRECTION_OFFSETS) {
-            Point next = cell;
+            const Point next(cell.x + offset.x, cell.y + offset.y);
 
-            next += offset;
-
-            if (FactoryExit_IsInsideMap(next) && !reached[FactoryExit_GetIndex(next)] &&
+            if (FactoryExit_IsInsideMap(next) && origins[FactoryExit_GetIndex(next)] < 0 &&
                 Access_IsAccessible(unit->GetUnitType(), unit->team, next.x, next.y,
                                     AccessModifier_EnemySameClassBlocks)) {
-                reached[FactoryExit_GetIndex(next)] = true;
+                origins[FactoryExit_GetIndex(next)] = origins[FactoryExit_GetIndex(cell)];
                 cells.push_back(next);
             }
         }
     }
 
-    return reached;
+    return origins;
 }
 
-/* Finds the free cell nearest to the destination that the unit can get to from one of the starts. */
-static bool FactoryExit_FindTarget(UnitInfo* unit, const std::vector<Point>& starts, Point destination,
-                                   Point& result) {
+/* Finds the free cell nearest to the destination that the unit can get to, and the start from which the way there is
+ * shortest. An aircraft can go anywhere, it starts right at its target.
+ */
+static bool FactoryExit_FindTarget(UnitInfo* unit, const std::vector<Point>& starts, Point destination, Point& target,
+                                   Point& start) {
     const bool is_aircraft = unit->flags & MOBILE_AIR_UNIT;
-    std::vector<bool> reached;
+    std::vector<int8_t> origins;
     int32_t best_distance = INT32_MAX;
 
     if (!is_aircraft) {
-        reached = FactoryExit_Spread(unit, starts, [](Point) { return false; });
+        origins = FactoryExit_Spread(unit, starts);
     }
 
     for (int32_t dy = -FactoryExit_SearchRange; dy <= FactoryExit_SearchRange; ++dy) {
@@ -248,28 +272,33 @@ static bool FactoryExit_FindTarget(UnitInfo* unit, const std::vector<Point>& sta
             const int32_t distance = dx * dx + dy * dy;
 
             if (distance < best_distance && FactoryExit_IsInsideMap(cell) &&
-                (is_aircraft || reached[FactoryExit_GetIndex(cell)]) && FactoryExit_IsOpen(unit, cell) &&
+                (is_aircraft || origins[FactoryExit_GetIndex(cell)] >= 0) && FactoryExit_IsOpen(unit, cell) &&
                 !FactoryExit_IsClaimed(unit, cell)) {
                 best_distance = distance;
-                result = cell;
+                target = cell;
             }
         }
     }
 
-    return best_distance != INT32_MAX;
+    if (best_distance == INT32_MAX) {
+        return false;
+    }
+
+    start = is_aircraft ? target : starts[origins[FactoryExit_GetIndex(target)]];
+
+    return true;
 }
 
 /* The open cells around the factory. */
 static std::vector<Point> FactoryExit_GetExits(UnitInfo* factory, UnitInfo* unit) {
-    const int32_t size = (factory->flags & BUILDING) ? 2 : 1;
     std::vector<Point> exits;
 
-    for (int32_t y = -1; y <= size; ++y) {
-        for (int32_t x = -1; x <= size; ++x) {
-            const Point cell(factory->grid_x + x, factory->grid_y + y);
-            const bool is_factory = x >= 0 && x < size && y >= 0 && y < size;
+    for (int32_t y = factory->grid_y - 1; y <= factory->grid_y + 2; ++y) {
+        for (int32_t x = factory->grid_x - 1; x <= factory->grid_x + 2; ++x) {
+            const Point cell(x, y);
 
-            if (!is_factory && FactoryExit_IsOpen(unit, cell)) {
+            if (!FactoryExit_IsFactoryCell(factory, cell) && FactoryExit_IsInsideMap(cell) &&
+                FactoryExit_IsOpen(unit, cell)) {
                 exits.push_back(cell);
             }
         }
@@ -299,28 +328,12 @@ bool FactoryExit_ReleaseUnit(UnitInfo* factory) {
 
     last_tries[factory->GetId()] = time;
 
-    const std::vector<Point> exits = FactoryExit_GetExits(factory, unit);
-    const bool is_aircraft = unit->flags & MOBILE_AIR_UNIT;
     Point target;
+    Point exit;
 
-    if ((!is_aircraft && exits.empty()) ||
-        !FactoryExit_FindTarget(unit, exits, FactoryExit_GetDestination(factory), target)) {
+    if (!FactoryExit_FindTarget(unit, FactoryExit_GetExits(factory, unit), FactoryExit_GetDestination(factory), target,
+                                exit)) {
         return false;
-    }
-
-    // an aircraft takes off right to its target, other units leave where the way to the target is shortest
-    Point exit = target;
-
-    if (!is_aircraft) {
-        FactoryExit_Spread(unit, {target}, [&](Point cell) {
-            const bool is_exit = std::find(exits.begin(), exits.end(), cell) != exits.end();
-
-            if (is_exit) {
-                exit = cell;
-            }
-
-            return is_exit;
-        });
     }
 
     factory->move_to_grid_x = exit.x;
@@ -338,7 +351,8 @@ bool FactoryExit_GetMoveTarget(UnitInfo* factory, UnitInfo* unit, Point& target)
 
     const Point destination = FactoryExit_GetDestination(factory);
     const Point position(unit->grid_x, unit->grid_y);
+    Point start;
 
-    return FactoryExit_FindTarget(unit, {position}, destination, target) &&
+    return FactoryExit_FindTarget(unit, {position}, destination, target, start) &&
            FactoryExit_GetDistance(target, destination) < FactoryExit_GetDistance(position, destination);
 }
