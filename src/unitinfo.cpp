@@ -30,6 +30,7 @@
 #include "buildmenu.hpp"
 #include "cargo.hpp"
 #include "cursor.hpp"
+#include "factoryexit.hpp"
 #include "game_manager.hpp"
 #include "gfx.hpp"
 #include "hash.hpp"
@@ -4896,6 +4897,7 @@ void UnitInfo::ChangeTeam(uint16_t target_team) {
     StopMove();
 
     path = nullptr;
+    FactoryExit_ClearDestination(this);
     RemoveTasks();
     Ai_RemoveUnit(this);
     Access_UpdateMapStatus(this, false);

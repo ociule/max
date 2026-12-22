@@ -39,6 +39,7 @@
 #include "cursor.hpp"
 #include "drawmap.hpp"
 #include "enums.hpp"
+#include "factoryexit.hpp"
 #include "game_manager.hpp"
 #include "hash.hpp"
 #include "message_manager.hpp"
@@ -875,6 +876,21 @@ void UnitsManager_Popup_OnClick_StartBuild(ButtonID bid, UnitInfo* unit) {
     GameManager_EnableMainMenu(unit);
 }
 
+void UnitsManager_Popup_OnClick_ExitDestination(int32_t bid, UnitInfo* unit) {
+    GameManager_DeinitPopupButtons(true);
+
+    if (FactoryExit_IsPicking(unit)) {
+        FactoryExit_SetPicking(unit, false);
+        MessageManager_ClearMessageBox();
+
+    } else {
+        FactoryExit_SetPicking(unit, true);
+        MessageManager_DrawMessage(
+            "Click where finished units should go. Click on the factory itself to have them wait inside again.",
+            MESSAGE_BOX_INFO, MESSAGE_BOX_MODELESS);
+    }
+}
+
 void UnitsManager_Popup_InitFactories(UnitInfo* unit, struct PopupButtons* buttons) {
     if (unit->GetOrderState() == ORDER_STATE_UNIT_READY) {
         UnitsManager_Popup_PlaceNewUnit(0, unit);
@@ -888,6 +904,11 @@ void UnitsManager_Popup_InitFactories(UnitInfo* unit, struct PopupButtons* butto
         } else if (unit->GetOrder() == ORDER_BUILD && unit->GetOrderState() != ORDER_STATE_BUILD_CANCEL &&
                    unit->GetOrderState() != ORDER_STATE_BUILD_ABORT) {
             UnitsManager_RegisterButton(buttons, false, _(bcf7), '7', &UnitsManager_Popup_OnClick_StopBuild);
+        }
+
+        if (FactoryExit_IsSupported(unit)) {
+            UnitsManager_RegisterButton(buttons, FactoryExit_IsPicking(unit) || FactoryExit_HasDestination(unit),
+                                        "Exit to", '4', &UnitsManager_Popup_OnClick_ExitDestination);
         }
 
         UnitsManager_Popup_InitCommons(unit, buttons);
@@ -3047,7 +3068,7 @@ void UnitsManager_ProcessOrderBuild(UnitInfo* unit) {
             if (unit->path) {
                 UnitsManager_BuildNext(unit);
 
-            } else {
+            } else if (!FactoryExit_ReleaseUnit(unit)) {
                 unit->Animate();
             }
         } break;
@@ -4043,6 +4064,16 @@ void UnitsManager_ActivateUnit(UnitInfo* unit) {
             client->InitStealthStatus();
 
             Access_UpdateMapStatus(client.Get(), true);
+
+            Point target;
+
+            // the move starts when the unit has reached its full size
+            if (FactoryExit_GetMoveTarget(unit, client.Get(), target)) {
+                client->move_to_grid_x = target.x;
+                client->move_to_grid_y = target.y;
+                client->SetOrder(ORDER_MOVE);
+                client->SetOrderState(ORDER_STATE_INIT);
+            }
 
             UnitsManager_ScaleUnit(client.Get(), ORDER_STATE_EXPAND);
         }
