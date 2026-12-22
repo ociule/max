@@ -52,6 +52,7 @@
 #include "paths.hpp"
 #include "paths_manager.hpp"
 #include "production_manager.hpp"
+#include "productionmenu.hpp"
 #include "quickbuild.hpp"
 #include "randomizer.hpp"
 #include "remote.hpp"
@@ -370,6 +371,7 @@ static bool GameManager_CenterMainMapView(int32_t ulx, int32_t uly);
 static void GameManager_UpdateZoomSlider();
 static void GameManager_MenuClickLockButton(bool rest_state);
 static void GameManager_MenuClickReportButton();
+static void GameManager_OpenProductionMenu();
 static void GameManager_MenuClickStatusButton(bool rest_state);
 static void GameManager_MenuClickRangeButton(bool rest_state);
 static void GameManager_MenuClickColorsButton(bool rest_state);
@@ -3913,6 +3915,13 @@ void GameManager_MenuClickReportButton() {
     GameManager_EnableMainMenu(&*GameManager_SelectedUnit);
 }
 
+void GameManager_OpenProductionMenu() {
+    GameManager_DisableMainMenu();
+    ProductionMenu_Menu();
+    Text_SetFont(GNW_TEXT_FONT_5);
+    GameManager_EnableMainMenu(&*GameManager_SelectedUnit);
+}
+
 void GameManager_MenuClickStatusButton(bool rest_state) {
     GameManager_DisplayButtonStatus = rest_state;
     GameManager_MenuItems[MENU_GUI_ITEM_STATUS_BUTTON].disabled = rest_state;
@@ -5910,6 +5919,15 @@ void GameManager_ProcessKey() {
         case 1020: {
             GameManager_ManagePlayerAction();
             GameManager_MenuClickReportButton();
+        } break;
+
+        case GNW_KB_KEY_TAB: {
+            if (GameManager_IsMainMenuEnabled && !GameManager_DemoMode &&
+                GameManager_GameState != GAME_STATE_7_SITE_SELECT) {
+                ResourceManager_GetSoundManager().PlaySfx(MBUTT0);
+                GameManager_ManagePlayerAction();
+                GameManager_OpenProductionMenu();
+            }
         } break;
 
         case 1021: {
