@@ -1780,6 +1780,53 @@ void GameManager_UpdateMainMapView(int32_t mode, int32_t ulx, int32_t uly, bool 
     ResourceManager_GetSoundManager().UpdateSfxPosition();
 }
 
+static bool GameManager_CanSetSentry(UnitInfo* unit) {
+    return unit->team == GameManager_PlayerTeam && (unit->flags & SENTRY_UNIT) && unit->GetUnitType() != COMMANDO &&
+           unit->GetOrder() == ORDER_AWAIT && unit->GetOrderState() != ORDER_STATE_DESTROY;
+}
+
+bool GameManager_SentryHotkey() {
+    if (!GameManager_IsMainMenuEnabled || GameManager_SelectedUnit == nullptr ||
+        GameManager_SelectedUnit->GetUnitList() == nullptr) {
+        return false;
+    }
+
+    std::vector<SmartPointer<UnitInfo>> targets;
+    SmartList<UnitInfo>* group = GameManager_SelectedUnit->GetUnitList();
+
+    if (group) {
+        for (auto it = group->Begin(), it_end = group->End(); it != it_end; ++it) {
+            if (GameManager_CanSetSentry(it->Get())) {
+                targets.emplace_back(it->Get());
+            }
+        }
+    }
+
+    if (targets.empty()) {
+        return false;
+    }
+
+    GameManager_DeinitPopupButtons(true);
+    GameManager_UpdateDrawBounds();
+
+    for (auto& unit : targets) {
+        unit->path = nullptr;
+        unit->disabled_reaction_fire = false;
+        unit->auto_survey = false;
+
+        if (Remote_IsNetworkGame) {
+            Remote_SendNetPacket_38(unit.Get());
+        }
+
+        UnitsManager_SetNewOrder(unit.Get(), ORDER_SENTRY, ORDER_STATE_EXECUTING_ORDER);
+    }
+
+    GameManager_UpdateInfoDisplay(targets.front().Get());
+    GameManager_AutoSelectNext(targets.front().Get());
+
+    return true;
+}
+
 void GameManager_AutoSelectNext(UnitInfo* unit) {
     if (!ResourceManager_GetSettings()->GetNumericValue("auto_select") || GameManager_IsInteractable(unit)) {
         GameManager_EnableMainMenu(unit);
@@ -5418,6 +5465,12 @@ void GameManager_ProcessKey() {
 
     if (key > 0 && key < GNW_INPUT_PRESS) {
         GameManager_SiteSelectReleaseEvent = false;
+    }
+
+    // S puts a selected group on sentry; for a lone unit, or a group with nothing to put on sentry, S stays the popup
+    // button shortcut (Stop for a busy unit, Sentry for an idle one)
+    if (key == GNW_KB_KEY_S && GameManager_SentryHotkey()) {
+        key = -1;
     }
 
     switch (key) {
